@@ -1,0 +1,65 @@
+mod control;
+mod rooms;
+mod router;
+mod security;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use anyhow::Result;
+use clap::Parser;
+use tokio::net::{TcpListener, UdpSocket};
+use tracing::info;
+use vox_shared::{DEFAULT_CONTROL_PORT, DEFAULT_UDP_PORT};
+
+use crate::rooms::RoomManager;
+
+#[derive(Debug, Parser)]
+#[command(name = "vox-server", about = "VOX 5-person low-latency SFU relay server")]
+struct Args {
+    /// TCP control bind address.
+    #[arg(long, env = "VOX_CONTROL_BIND", default_value_t = SocketAddr::from(([0, 0, 0, 0], DEFAULT_CONTROL_PORT)))]
+    control_bind: SocketAddr,
+
+    /// UDP voice relay bind address.
+    #[arg(long, env = "VOX_UDP_BIND", default_value_t = SocketAddr::from(([0, 0, 0, 0], DEFAULT_UDP_PORT)))]
+    udp_bind: SocketAddr,
+
+    /// UDP port advertised to clients (defaults to udp_bind port).
+    #[arg(long, env = "VOX_ADVERTISED_UDP_PORT")]
+    advertised_udp_port: Option<u16>,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "vox_server=info".into()),
+        )
+        .init();
+
+    let args = Args::parse();
+    let advertised_udp_port = args.advertised_udp_port.unwrap_or_else(|| args.udp_bind.port());
+
+    let tcp_listener = TcpListener::bind(args.control_bind).await?;
+    let udp_socket = Arc::new(UdpSocket::bind(args.udp_bind).await?);
+    let rooms = RoomManager::new();
+
+    let router_handle = tokio::spawn(router::run_udp_router(udp_socket, rooms.clone()));
+    let control_handle = tokio::spawn(control::run_control_server(
+        tcp_listener,
+        rooms,
+        advertised_udp_port,
+    ));
+
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {
+            info!("Shutting down VOX server...");
+        }
+        _ = router_handle => {}
+        _ = control_handle => {}
+    }
+
+    Ok(())
+}

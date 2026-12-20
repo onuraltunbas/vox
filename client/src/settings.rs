@@ -1,0 +1,54 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub display_name: String,
+    pub server_addr: String,
+    pub master_volume: f32,
+    pub peer_volumes: HashMap<String, f32>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            display_name: "Guest".to_string(),
+            server_addr: "45.136.7.207:40001".to_string(),
+            master_volume: 1.0,
+            peer_volumes: HashMap::new(),
+        }
+    }
+}
+
+impl AppSettings {
+    fn config_path() -> Option<PathBuf> {
+        let dirs = ProjectDirs::from("com", "onuraltunbas", "vox")?;
+        Some(dirs.config_dir().join("settings.json"))
+    }
+
+    pub fn load() -> Self {
+        let Some(path) = Self::config_path() else {
+            return Self::default();
+        };
+        let Ok(content) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&content).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(path) = Self::config_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = fs::write(path, json);
+        }
+    }
+}

@@ -1,0 +1,455 @@
+use std::sync::{atomic::Ordering, Arc};
+use std::time::Duration;
+
+use eframe::egui;
+use vox_shared::{PeerInfo, MAX_ROOM_USERS};
+
+use crate::audio::engine::AudioSharedState;
+use crate::network::{ActiveConnection, UiEvent};
+use crate::settings::AppSettings;
+
+enum Screen {
+    Home,
+    Connecting,
+    InRoom {
+        room_code: String,
+        self_user_id: u32,
+        has_password: bool,
+        peers: Vec<PeerInfo>,
+        copied: bool,
+    },
+}
+
+pub struct VoxApp {
+    rt: tokio::runtime::Runtime,
+    settings: AppSettings,
+    audio: Arc<AudioSharedState>,
+    conn: Option<ActiveConnection>,
+    screen: Screen,
+    join_code: String,
+    password: String,
+    status_error: Option<String>,
+    self_muted: bool,
+}
+
+impl VoxApp {
+    pub fn new(rt: tokio::runtime::Runtime) -> Self {
+        let settings = AppSettings::load();
+        let audio = Arc::new(AudioSharedState::new(settings.master_volume));
+        Self {
+            rt,
+            settings,
+            audio,
+            conn: None,
+            screen: Screen::Home,
+            join_code: String::new(),
+            password: String::new(),
+            status_error: None,
+            self_muted: false,
+        }
+    }
+
+    fn apply_saved_volume(&self, peer: &PeerInfo) {
+        if let Some(&vol) = self.settings.peer_volumes.get(&peer.display_name) {
+            self.audio.set_peer_gain(peer.user_id, vol);
+        }
+    }
+
+    fn poll_events(&mut self) {
+        let mut events = Vec::new();
+        if let Some(conn) = &self.conn {
+            while let Ok(ev) = conn.event_rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                UiEvent::Joined {
+                    room_code,
+                    self_user_id,
+                    has_password,
+                    peers,
+                } => {
+                    for p in &peers {
+                        self.apply_saved_volume(p);
+                    }
+                    self.status_error = None;
+                    self.self_muted = false;
+                    self.audio.self_muted.store(false, Ordering::Relaxed);
+                    self.screen = Screen::InRoom {
+                        room_code,
+                        self_user_id,
+                        has_password,
+                        peers,
+                        copied: false,
+                    };
+                }
+                UiEvent::PeerJoined(peer) => {
+                    self.apply_saved_volume(&peer);
+                    if let Screen::InRoom { peers, .. } = &mut self.screen {
+                        if !peers.iter().any(|p| p.user_id == peer.user_id) {
+                            peers.push(peer);
+                        }
+                    }
+                }
+                UiEvent::PeerLeft(uid) => {
+                    if let Screen::InRoom { peers, .. } = &mut self.screen {
+                        peers.retain(|p| p.user_id != uid);
+                    }
+                }
+                UiEvent::PeerMuted { user_id, muted } => {
+                    if let Screen::InRoom { peers, .. } = &mut self.screen {
+                        if let Some(p) = peers.iter_mut().find(|p| p.user_id == user_id) {
+                            p.muted = muted;
+                        }
+                    }
+                }
+                UiEvent::RoomClosed(reason) => {
+                    self.conn = None;
+                    self.screen = Screen::Home;
+                    self.status_error = Some(reason);
+                }
+                UiEvent::Disconnected(reason) => {
+                    self.conn = None;
+                    self.screen = Screen::Home;
+                    self.status_error = Some(reason);
+                }
+                UiEvent::Error(msg) => {
+                    self.conn = None;
+                    self.screen = Screen::Home;
+                    self.status_error = Some(msg);
+                }
+            }
+        }
+    }
+
+    fn optional_password(&self) -> Option<String> {
+        let trimmed = self.password.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+}
+
+impl eframe::App for VoxApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_events();
+        ctx.request_repaint_after(Duration::from_millis(60));
+
+        let panel_frame = egui::Frame::default()
+            .fill(egui::Color32::from_rgb(17, 19, 24))
+            .inner_margin(egui::Margin::same(22.0));
+
+        egui::CentralPanel::default()
+            .frame(panel_frame)
+            .show(ctx, |ui| {
+                ui.visuals_mut().override_text_color = Some(egui::Color32::from_rgb(235, 238, 245));
+
+                match &mut self.screen {
+                    Screen::Home => {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new("VOX")
+                                    .size(34.0)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(92, 224, 152)),
+                            );
+                            ui.label(
+                                egui::RichText::new("5 kişilik düşük gecikmeli sesli oda")
+                                    .size(13.0)
+                                    .color(egui::Color32::from_rgb(150, 158, 173)),
+                            );
+                        });
+
+                        ui.add_space(20.0);
+
+                        ui.label("Adın");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.display_name)
+                                .hint_text("Örn: Onur")
+                                .desired_width(f32::INFINITY),
+                        );
+
+                        ui.add_space(10.0);
+                        ui.label("Sunucu adresi");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.server_addr)
+                                .hint_text("45.136.7.207:40001")
+                                .desired_width(f32::INFINITY),
+                        );
+
+                        ui.add_space(10.0);
+                        ui.label("Oda parolası (isteğe bağlı)");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.password)
+                                .password(true)
+                                .hint_text("Boş bırakılabilir")
+                                .desired_width(f32::INFINITY),
+                        );
+
+                        ui.add_space(18.0);
+                        let create_btn = egui::Button::new(
+                            egui::RichText::new("ODA OLUŞTUR").size(15.0).strong(),
+                        )
+                        .fill(egui::Color32::from_rgb(46, 160, 102))
+                        .min_size(egui::vec2(ui.available_width(), 42.0));
+
+                        if ui.add(create_btn).clicked() {
+                            self.settings.save();
+                            self.status_error = None;
+                            let conn = ActiveConnection::connect_create(
+                                &self.rt,
+                                self.settings.server_addr.clone(),
+                                self.settings.display_name.clone(),
+                                self.optional_password(),
+                                self.audio.clone(),
+                            );
+                            self.conn = Some(conn);
+                            self.screen = Screen::Connecting;
+                        }
+
+                        ui.add_space(16.0);
+                        ui.separator();
+                        ui.add_space(12.0);
+
+                        ui.label("Oda kodu ile katıl");
+                        ui.horizontal(|ui| {
+                            let te = egui::TextEdit::singleline(&mut self.join_code)
+                                .char_limit(6)
+                                .hint_text("A7K92P")
+                                .desired_width(140.0);
+                            ui.add(te);
+
+                            let join_btn = egui::Button::new(
+                                egui::RichText::new("ODAYA KATIL").strong(),
+                            )
+                            .min_size(egui::vec2(ui.available_width(), 34.0));
+
+                            if ui.add(join_btn).clicked() && self.join_code.trim().len() == 6 {
+                                self.settings.save();
+                                self.status_error = None;
+                                let conn = ActiveConnection::connect_join(
+                                    &self.rt,
+                                    self.settings.server_addr.clone(),
+                                    self.join_code.trim().to_uppercase(),
+                                    self.settings.display_name.clone(),
+                                    self.optional_password(),
+                                    self.audio.clone(),
+                                );
+                                self.conn = Some(conn);
+                                self.screen = Screen::Connecting;
+                            }
+                        });
+
+                        if let Some(err) = &self.status_error {
+                            ui.add_space(14.0);
+                            ui.colored_label(egui::Color32::from_rgb(245, 110, 110), err);
+                        }
+                    }
+
+                    Screen::Connecting => {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(120.0);
+                            ui.spinner();
+                            ui.add_space(12.0);
+                            ui.label("Sunucuya bağlanılıyor...");
+                            ui.add_space(20.0);
+                            if ui.button("İptal").clicked() {
+                                if let Some(conn) = self.conn.take() {
+                                    conn.leave();
+                                }
+                                self.screen = Screen::Home;
+                            }
+                        });
+                    }
+
+                    Screen::InRoom {
+                        room_code,
+                        self_user_id,
+                        has_password,
+                        peers,
+                        copied,
+                    } => {
+                        let code_copy = room_code.clone();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("VOX")
+                                    .size(22.0)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(92, 224, 152)),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let label = if *copied { "Kopyalandı!" } else { "Kopyala" };
+                                if ui.button(label).clicked() {
+                                    ui.output_mut(|o| o.copied_text = code_copy.clone());
+                                    *copied = true;
+                                }
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{}{}",
+                                        room_code,
+                                        if *has_password { " [KİLİTLİ]" } else { "" }
+                                    ))
+                                    .size(18.0)
+                                    .strong(),
+                                );
+                            });
+                        });
+
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!("Katılımcılar ({}/{MAX_ROOM_USERS})", peers.len()))
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(150, 158, 173)),
+                        );
+                        ui.add_space(8.0);
+
+                        let mut changed_volumes = false;
+                        for peer in peers.iter() {
+                            let is_self = peer.user_id == *self_user_id;
+                            let speaking = self.audio.is_speaking(peer.user_id);
+                            let dot_color = if peer.muted || (is_self && self.self_muted) {
+                                egui::Color32::from_rgb(200, 75, 75)
+                            } else if speaking {
+                                egui::Color32::from_rgb(78, 224, 130)
+                            } else {
+                                egui::Color32::from_rgb(90, 98, 112)
+                            };
+
+                            egui::Frame::default()
+                                .fill(egui::Color32::from_rgb(26, 29, 36))
+                                .rounding(egui::Rounding::same(8.0))
+                                .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(12.0, 12.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(rect.center(), 5.0, dot_color);
+
+                                        let mut name = peer.display_name.clone();
+                                        if peer.is_owner {
+                                            name.push_str(" ★");
+                                        }
+                                        if is_self {
+                                            name.push_str(" (Sen)");
+                                        }
+                                        ui.label(egui::RichText::new(name).strong());
+
+                                        if !is_self {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let mut local_mute = self
+                                                        .audio
+                                                        .peer_mutes
+                                                        .lock()
+                                                        .ok()
+                                                        .and_then(|m| m.get(&peer.user_id).copied())
+                                                        .unwrap_or(false);
+                                                    let mute_lbl = if local_mute { "Sesi Aç" } else { "Sustur" };
+                                                    if ui.small_button(mute_lbl).clicked() {
+                                                        local_mute = !local_mute;
+                                                        self.audio.set_peer_mute(peer.user_id, local_mute);
+                                                    }
+
+                                                    let mut vol = self
+                                                        .audio
+                                                        .peer_gains
+                                                        .lock()
+                                                        .ok()
+                                                        .and_then(|g| g.get(&peer.user_id).copied())
+                                                        .unwrap_or(1.0);
+                                                    let pct = (vol * 100.0).round() as i32;
+                                                    if ui
+                                                        .add(
+                                                            egui::Slider::new(&mut vol, 0.0..=1.5)
+                                                                .show_value(false),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        self.audio.set_peer_gain(peer.user_id, vol);
+                                                        self.settings
+                                                            .peer_volumes
+                                                            .insert(peer.display_name.clone(), vol);
+                                                        changed_volumes = true;
+                                                    }
+                                                    ui.label(format!("{pct}%"));
+                                                },
+                                            );
+                                        }
+                                    });
+                                });
+                            ui.add_space(6.0);
+                        }
+                        if changed_volumes {
+                            self.settings.save();
+                        }
+
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(12.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label("Genel Ses");
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut self.settings.master_volume, 0.0..=1.5)
+                                        .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as i32)),
+                                )
+                                .changed()
+                            {
+                                self.audio.set_master_gain(self.settings.master_volume);
+                                self.settings.save();
+                            }
+                        });
+
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            let mic_lbl = if self.self_muted {
+                                "MİKROFON KAPALI"
+                            } else {
+                                "MİKROFON AÇIK"
+                            };
+                            let mic_color = if self.self_muted {
+                                egui::Color32::from_rgb(180, 62, 62)
+                            } else {
+                                egui::Color32::from_rgb(46, 160, 102)
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new(mic_lbl).strong())
+                                        .fill(mic_color)
+                                        .min_size(egui::vec2(ui.available_width() * 0.55, 40.0)),
+                                )
+                                .clicked()
+                            {
+                                self.self_muted = !self.self_muted;
+                                self.audio.self_muted.store(self.self_muted, Ordering::Relaxed);
+                                if let Some(conn) = &self.conn {
+                                    conn.set_muted(self.self_muted);
+                                }
+                            }
+
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("ODADAN AYRIL").strong())
+                                        .min_size(egui::vec2(ui.available_width(), 40.0)),
+                                )
+                                .clicked()
+                            {
+                                if let Some(conn) = self.conn.take() {
+                                    conn.leave();
+                                }
+                                self.screen = Screen::Home;
+                            }
+                        });
+                    }
+                }
+            });
+    }
+}

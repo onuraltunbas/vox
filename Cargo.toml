@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "shared",
+    "server",
+    "client",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Onur Altunbas <https://github.com/onuraltunbas>"]
+repository = "https://github.com/onuraltunbas/vox"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

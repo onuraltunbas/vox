@@ -1,0 +1,531 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use audiopus::{
+    coder::{Decoder, Encoder},
+    Application, Channels, SampleRate,
+};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, Stream, StreamConfig};
+use crossbeam_channel::{bounded, Receiver, Sender};
+use tokio::net::UdpSocket;
+use tracing::{debug, info, warn};
+use vox_shared::{
+    FLAG_SPEAKING, FRAME_SIZE, MAX_UDP_PACKET_BYTES, OPUS_BITRATE, RoomCipher, SAMPLE_RATE,
+    VoiceHeader, VoicePacketType,
+};
+
+use super::jitter::{JitterBuffer, PopResult};
+use super::mixer::{mix_frames, rms_level};
+
+/// Shared audio control & telemetry state read by the UI at 60 fps with zero locks
+/// inside heavy DSP loops.
+#[derive(Default)]
+pub struct AudioSharedState {
+    pub self_muted: AtomicBool,
+    pub peer_gains: Mutex<HashMap<u32, f32>>,
+    pub peer_mutes: Mutex<HashMap<u32, bool>>,
+    pub master_gain: Mutex<f32>,
+    /// Last speaking timestamp per user_id (including self).
+    pub last_spoke: Mutex<HashMap<u32, Instant>>,
+}
+
+impl AudioSharedState {
+    pub fn new(master_gain: f32) -> Self {
+        Self {
+            self_muted: AtomicBool::new(false),
+            peer_gains: Mutex::new(HashMap::new()),
+            peer_mutes: Mutex::new(HashMap::new()),
+            master_gain: Mutex::new(master_gain),
+            last_spoke: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn set_peer_gain(&self, user_id: u32, gain: f32) {
+        if let Ok(mut g) = self.peer_gains.lock() {
+            g.insert(user_id, gain.clamp(0.0, 1.5));
+        }
+    }
+
+    pub fn set_peer_mute(&self, user_id: u32, muted: bool) {
+        if let Ok(mut m) = self.peer_mutes.lock() {
+            m.insert(user_id, muted);
+        }
+    }
+
+    pub fn set_master_gain(&self, gain: f32) {
+        if let Ok(mut m) = self.master_gain.lock() {
+            *m = gain.clamp(0.0, 1.5);
+        }
+    }
+
+    pub fn mark_speaking(&self, user_id: u32) {
+        if let Ok(mut map) = self.last_spoke.lock() {
+            map.insert(user_id, Instant::now());
+        }
+    }
+
+    pub fn is_speaking(&self, user_id: u32) -> bool {
+        self.last_spoke
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&user_id).copied())
+            .map(|t| t.elapsed() < Duration::from_millis(260))
+            .unwrap_or(false)
+    }
+}
+
+struct PeerDecoder {
+    decoder: Decoder,
+    jitter: JitterBuffer,
+    pcm: Vec<f32>,
+}
+
+impl PeerDecoder {
+    fn new() -> Result<Self> {
+        let decoder = Decoder::new(SampleRate::Hz48000, Channels::Mono)?;
+        Ok(Self {
+            decoder,
+            jitter: JitterBuffer::new(2, 8),
+            pcm: vec![0.0f32; FRAME_SIZE],
+        })
+    }
+}
+
+/// Linear resampler from arbitrary source sample rate to 48 kHz mono chunks of 960 samples.
+struct FrameResampler {
+    ratio: f64,
+    pos: f64,
+    buf: Vec<f32>,
+    out_frame: Vec<f32>,
+}
+
+impl FrameResampler {
+    fn new(input_rate: u32) -> Self {
+        Self {
+            ratio: input_rate as f64 / SAMPLE_RATE as f64,
+            pos: 0.0,
+            buf: Vec::with_capacity(FRAME_SIZE * 2),
+            out_frame: Vec::with_capacity(FRAME_SIZE),
+        }
+    }
+
+    fn push_mono(&mut self, samples: &[f32], mut on_frame: impl FnMut(&[f32])) {
+        self.buf.extend_from_slice(samples);
+        while (self.pos + 1.0) < self.buf.len() as f64 {
+            let idx = self.pos as usize;
+            let frac = (self.pos - idx as f64) as f32;
+            let s0 = self.buf[idx];
+            let s1 = self.buf[idx + 1];
+            self.out_frame.push(s0 + (s1 - s0) * frac);
+            self.pos += self.ratio;
+            if self.out_frame.len() == FRAME_SIZE {
+                on_frame(&self.out_frame);
+                self.out_frame.clear();
+            }
+        }
+        let consumed = self.pos.floor() as usize;
+        if consumed > 0 && consumed <= self.buf.len() {
+            self.buf.drain(..consumed);
+            self.pos -= consumed as f64;
+        }
+    }
+}
+
+pub struct VoiceEngine {
+    stop: Arc<AtomicBool>,
+    _device_thread: std::thread::JoinHandle<()>,
+}
+
+impl VoiceEngine {
+    pub fn start(
+        socket: Arc<UdpSocket>,
+        server_udp_addr: SocketAddr,
+        session_id: u64,
+        user_id: u32,
+        room_key: [u8; 32],
+        shared: Arc<AudioSharedState>,
+        rt_handle: tokio::runtime::Handle,
+    ) -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let cipher = RoomCipher::new(&room_key);
+
+        // Channel: CPAL capture -> Opus encoder/UDP sender
+        let (cap_tx, cap_rx): (Sender<Vec<f32>>, Receiver<Vec<f32>>) = bounded(32);
+        // Channel: mixer output -> CPAL playback
+        let (play_tx, play_rx): (Sender<Vec<f32>>, Receiver<Vec<f32>>) = bounded(16);
+        // Channel: UDP receiver -> decode/mix loop
+        let (net_in_tx, net_in_rx): (Sender<(u32, u32, Vec<u8>)>, Receiver<(u32, u32, Vec<u8>)>) =
+            bounded(128);
+
+        // --- Thread 0: Dedicated CPAL Audio Device Owner (keeps !Send streams off Tokio) ---
+        let device_thread = {
+            let stop = stop.clone();
+            std::thread::Builder::new()
+                .name("vox-cpal".into())
+                .spawn(move || {
+                    let host = cpal::default_host();
+
+                    let input_stream = match host.default_input_device() {
+                        Some(device) => match start_input_stream(&device, cap_tx) {
+                            Ok(stream) => {
+                                let _ = stream.play();
+                                Some(stream)
+                            }
+                            Err(e) => {
+                                warn!("Could not start microphone stream: {e}");
+                                None
+                            }
+                        },
+                        None => {
+                            warn!("No default input device found; running in listen-only mode.");
+                            None
+                        }
+                    };
+
+                    let output_stream = match host.default_output_device() {
+                        Some(device) => match start_output_stream(&device, play_rx) {
+                            Ok(stream) => {
+                                let _ = stream.play();
+                                Some(stream)
+                            }
+                            Err(e) => {
+                                warn!("Could not start speaker stream: {e}");
+                                None
+                            }
+                        },
+                        None => {
+                            warn!("No default output device found; running headless.");
+                            None
+                        }
+                    };
+
+                    while !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    drop(input_stream);
+                    drop(output_stream);
+                })
+                .context("spawn cpal device thread")?
+        };
+
+        // --- Task 1: UDP KeepAlive & Receive ---
+        {
+            let stop_ka = stop.clone();
+            let stop_recv = stop.clone();
+            let socket_recv = socket.clone();
+            let socket_ka = socket.clone();
+            let cipher_recv = cipher.clone();
+            let cipher_ka = cipher.clone();
+
+            rt_handle.spawn(async move {
+                let mut ka_seq = 0u32;
+                let mut interval = tokio::time::interval(Duration::from_secs(2));
+                while !stop_ka.load(Ordering::Relaxed) {
+                    interval.tick().await;
+                    let hdr = VoiceHeader {
+                        packet_type: VoicePacketType::KeepAlive,
+                        flags: 0,
+                        session_id,
+                        user_id,
+                        sequence: ka_seq,
+                        timestamp: 0,
+                    };
+                    ka_seq = ka_seq.wrapping_add(1);
+                    if let Ok(pkt) = cipher_ka.encrypt_packet(&hdr, &[]) {
+                        let _ = socket_ka.send_to(&pkt, server_udp_addr).await;
+                    }
+                }
+            });
+
+            rt_handle.spawn(async move {
+                let mut buf = vec![0u8; MAX_UDP_PACKET_BYTES];
+                while !stop_recv.load(Ordering::Relaxed) {
+                    let recv = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        socket_recv.recv_from(&mut buf),
+                    )
+                    .await;
+                    let Ok(Ok((len, _))) = recv else {
+                        continue;
+                    };
+                    if let Ok((hdr, payload)) = cipher_recv.decrypt_packet(&buf[..len]) {
+                        if hdr.packet_type == VoicePacketType::Audio && hdr.user_id != user_id {
+                            let _ = net_in_tx.try_send((hdr.user_id, hdr.sequence, payload));
+                        }
+                    }
+                }
+            });
+        }
+
+        // --- Thread 2: Opus Encoder + UDP Send ---
+        {
+            let stop = stop.clone();
+            let shared = shared.clone();
+            let socket = socket.clone();
+            let cipher = cipher.clone();
+            let rt = rt_handle.clone();
+
+            std::thread::Builder::new()
+                .name("vox-encode".into())
+                .spawn(move || {
+                    let encoder = match Encoder::new(
+                        SampleRate::Hz48000,
+                        Channels::Mono,
+                        Application::Voip,
+                    ) {
+                        Ok(mut e) => {
+                            let _ = e.set_bitrate(audiopus::Bitrate::BitsPerSecond(OPUS_BITRATE));
+                            let _ = e.set_inband_fec(true);
+                            let _ = e.set_packet_loss_perc(10);
+                            e
+                        }
+                        Err(e) => {
+                            warn!("Failed to initialize Opus encoder: {e}");
+                            return;
+                        }
+                    };
+
+                    let mut out_buf = [0u8; 512];
+                    let mut seq = 0u32;
+                    let mut ts = 0u32;
+
+                    while !stop.load(Ordering::Relaxed) {
+                        let Ok(frame) = cap_rx.recv_timeout(Duration::from_millis(100)) else {
+                            continue;
+                        };
+                        if shared.self_muted.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let rms = rms_level(&frame);
+                        let speaking = rms > 0.015;
+                        if speaking {
+                            shared.mark_speaking(user_id);
+                        }
+                        // Basic noise gate so silent idle mics don't waste bandwidth.
+                        if rms < 0.002 {
+                            continue;
+                        }
+                        match encoder.encode_float(&frame, &mut out_buf) {
+                            Ok(n) => {
+                                let hdr = VoiceHeader {
+                                    packet_type: VoicePacketType::Audio,
+                                    flags: if speaking { FLAG_SPEAKING } else { 0 },
+                                    session_id,
+                                    user_id,
+                                    sequence: seq,
+                                    timestamp: ts,
+                                };
+                                seq = seq.wrapping_add(1);
+                                ts = ts.wrapping_add(FRAME_SIZE as u32);
+                                if let Ok(pkt) = cipher.encrypt_packet(&hdr, &out_buf[..n]) {
+                                    let s = socket.clone();
+                                    rt.spawn(async move {
+                                        let _ = s.send_to(&pkt, server_udp_addr).await;
+                                    });
+                                }
+                            }
+                            Err(e) => debug!("Opus encode error: {e}"),
+                        }
+                    }
+                })
+                .context("spawn encode thread")?;
+        }
+
+        // --- Thread 3: Per-peer Jitter Buffer + Opus Decoder + Mixer ---
+        {
+            let stop = stop.clone();
+            let shared = shared.clone();
+
+            std::thread::Builder::new()
+                .name("vox-mix".into())
+                .spawn(move || {
+                    let mut peers: HashMap<u32, PeerDecoder> = HashMap::new();
+                    let mut mixed = vec![0.0f32; FRAME_SIZE];
+                    let tick = Duration::from_millis(20);
+                    let mut next_tick = Instant::now() + tick;
+
+                    while !stop.load(Ordering::Relaxed) {
+                        while let Ok((uid, seq, payload)) = net_in_rx.try_recv() {
+                            let entry = peers.entry(uid).or_insert_with(|| {
+                                PeerDecoder::new().expect("create Opus decoder")
+                            });
+                            entry.jitter.push(seq, payload);
+                        }
+
+                        let mut active_frames: Vec<(u32, Vec<f32>)> = Vec::with_capacity(5);
+                        for (&uid, peer) in peers.iter_mut() {
+                            match peer.jitter.pop() {
+                                PopResult::Frame(opus_pkt) => {
+                                    if peer
+                                        .decoder
+                                        .decode_float(Some(&opus_pkt[..]), &mut peer.pcm[..], false)
+                                        .is_ok()
+                                    {
+                                        if rms_level(&peer.pcm) > 0.012 {
+                                            shared.mark_speaking(uid);
+                                        }
+                                        active_frames.push((uid, peer.pcm.clone()));
+                                    }
+                                }
+                                PopResult::Missing => {
+                                    if peer
+                                        .decoder
+                                        .decode_float(None::<&[u8]>, &mut peer.pcm[..], false)
+                                        .is_ok()
+                                    {
+                                        active_frames.push((uid, peer.pcm.clone()));
+                                    }
+                                }
+                                PopResult::Idle => {}
+                            }
+                        }
+
+                        let gains = shared.peer_gains.lock().map(|g| g.clone()).unwrap_or_default();
+                        let mutes = shared.peer_mutes.lock().map(|m| m.clone()).unwrap_or_default();
+                        let master = shared.master_gain.lock().map(|m| *m).unwrap_or(1.0);
+
+                        let refs: Vec<(u32, &[f32])> = active_frames
+                            .iter()
+                            .map(|(uid, buf)| (*uid, buf.as_slice()))
+                            .collect();
+                        mix_frames(&refs, &gains, &mutes, master, &mut mixed);
+                        let _ = play_tx.try_send(mixed.clone());
+
+                        let now = Instant::now();
+                        if next_tick > now {
+                            std::thread::sleep(next_tick - now);
+                            next_tick += tick;
+                        } else {
+                            next_tick = now + tick;
+                        }
+                    }
+                })
+                .context("spawn mix thread")?;
+        }
+
+        info!("Voice engine started (user_id={user_id}, udp={server_udp_addr})");
+        Ok(Self {
+            stop,
+            _device_thread: device_thread,
+        })
+    }
+}
+
+impl Drop for VoiceEngine {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn start_input_stream(device: &cpal::Device, tx: Sender<Vec<f32>>) -> Result<Stream> {
+    let supported = device.default_input_config()?;
+    let config: StreamConfig = supported.clone().into();
+    let channels = config.channels as usize;
+    let sample_rate = config.sample_rate.0;
+    let mut resampler = FrameResampler::new(sample_rate);
+    let mut mono_buf = Vec::with_capacity(2048);
+
+    let err_fn = |err| warn!("Audio input error: {err}");
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => device.build_input_stream(
+            &config,
+            move |data: &[f32], _| {
+                mono_buf.clear();
+                for chunk in data.chunks(channels) {
+                    let sum: f32 = chunk.iter().sum();
+                    mono_buf.push(sum / channels as f32);
+                }
+                resampler.push_mono(&mono_buf, |frame| {
+                    let _ = tx.try_send(frame.to_vec());
+                });
+            },
+            err_fn,
+            None,
+        )?,
+        SampleFormat::I16 => device.build_input_stream(
+            &config,
+            move |data: &[i16], _| {
+                mono_buf.clear();
+                for chunk in data.chunks(channels) {
+                    let sum: f32 = chunk.iter().map(|s| *s as f32 / i16::MAX as f32).sum();
+                    mono_buf.push(sum / channels as f32);
+                }
+                resampler.push_mono(&mono_buf, |frame| {
+                    let _ = tx.try_send(frame.to_vec());
+                });
+            },
+            err_fn,
+            None,
+        )?,
+        other => anyhow::bail!("Unsupported input sample format: {other:?}"),
+    };
+    Ok(stream)
+}
+
+fn start_output_stream(device: &cpal::Device, rx: Receiver<Vec<f32>>) -> Result<Stream> {
+    let supported = device.default_output_config()?;
+    let config: StreamConfig = supported.clone().into();
+    let channels = config.channels as usize;
+    let out_rate = config.sample_rate.0;
+    let step = SAMPLE_RATE as f64 / out_rate as f64;
+    let mut current_frame = vec![0.0f32; FRAME_SIZE];
+    let mut pos = FRAME_SIZE as f64;
+
+    let err_fn = |err| warn!("Audio output error: {err}");
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => device.build_output_stream(
+            &config,
+            move |data: &mut [f32], _| {
+                for frame_out in data.chunks_mut(channels) {
+                    if pos >= current_frame.len() as f64 {
+                        match rx.try_recv() {
+                            Ok(f) => current_frame = f,
+                            Err(_) => current_frame.fill(0.0),
+                        }
+                        pos = 0.0;
+                    }
+                    let idx = pos as usize;
+                    let s = current_frame.get(idx).copied().unwrap_or(0.0);
+                    for sample in frame_out.iter_mut() {
+                        *sample = s;
+                    }
+                    pos += step;
+                }
+            },
+            err_fn,
+            None,
+        )?,
+        SampleFormat::I16 => device.build_output_stream(
+            &config,
+            move |data: &mut [i16], _| {
+                for frame_out in data.chunks_mut(channels) {
+                    if pos >= current_frame.len() as f64 {
+                        match rx.try_recv() {
+                            Ok(f) => current_frame = f,
+                            Err(_) => current_frame.fill(0.0),
+                        }
+                        pos = 0.0;
+                    }
+                    let idx = pos as usize;
+                    let s = (current_frame.get(idx).copied().unwrap_or(0.0).clamp(-1.0, 1.0)
+                        * i16::MAX as f32) as i16;
+                    for sample in frame_out.iter_mut() {
+                        *sample = s;
+                    }
+                    pos += step;
+                }
+            },
+            err_fn,
+            None,
+        )?,
+        other => anyhow::bail!("Unsupported output sample format: {other:?}"),
+    };
+    Ok(stream)
+}

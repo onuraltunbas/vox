@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+*.pdb
+*.log
+*.db
+*.sqlite
+.env
+.env.*
+.DS_Store
+Thumbs.db
+vox-settings.json
