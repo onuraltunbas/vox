@@ -8,7 +8,10 @@ use crate::audio::engine::{list_audio_devices, AudioSharedState};
 use crate::debug_ui::{show_debug_window, wrench_button, DebugTelemetry};
 use crate::network::{ActiveConnection, UiEvent};
 use crate::settings::{resolve_server_addr, AppSettings};
-use crate::update::{open_in_browser, spawn_update_check, UpdateInfo, CURRENT_VERSION};
+use crate::update::{
+    open_in_browser, register_protocol_handler, spawn_self_update, spawn_update_check, UpdateInfo,
+    CURRENT_VERSION,
+};
 
 enum Screen {
     Home,
@@ -34,11 +37,13 @@ pub struct VoxApp {
     status_error: Option<String>,
     self_muted: bool,
     available_update: Arc<Mutex<Option<UpdateInfo>>>,
+    update_status: Arc<Mutex<Option<String>>>,
     update_dismissed: bool,
     input_devices: Vec<String>,
     output_devices: Vec<String>,
     ping_ms: Option<u32>,
     debug: DebugTelemetry,
+    protocol_status: Option<String>,
 }
 
 impl VoxApp {
@@ -64,11 +69,13 @@ impl VoxApp {
             status_error: None,
             self_muted: false,
             available_update,
+            update_status: Arc::new(Mutex::new(None)),
             update_dismissed: false,
             input_devices,
             output_devices,
             ping_ms: None,
             debug: DebugTelemetry::default(),
+            protocol_status: None,
         }
     }
 
@@ -252,6 +259,11 @@ impl eframe::App for VoxApp {
                         .lock()
                         .ok()
                         .and_then(|g| g.clone());
+                    let up_status = self
+                        .update_status
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone());
                     if let Some(info) = update_info {
                         egui::Frame::default()
                             .fill(egui::Color32::from_rgb(28, 56, 42))
@@ -260,13 +272,16 @@ impl eframe::App for VoxApp {
                             .inner_margin(egui::Margin::symmetric(10.0, 8.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!(
+                                    let label = up_status.unwrap_or_else(|| {
+                                        format!(
                                             "Update available: v{} (current: v{})",
                                             info.version, CURRENT_VERSION
-                                        ))
-                                        .size(12.5)
-                                        .strong(),
+                                        )
+                                    });
+                                    ui.label(
+                                        egui::RichText::new(label)
+                                            .size(12.5)
+                                            .strong(),
                                     );
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -276,6 +291,14 @@ impl eframe::App for VoxApp {
                                             }
                                             if ui.small_button("Download").clicked() {
                                                 open_in_browser(&info.url);
+                                            }
+                                            if let Some(asset) = &info.asset_url {
+                                                if ui.small_button("Update Now").clicked() {
+                                                    spawn_self_update(
+                                                        asset.clone(),
+                                                        self.update_status.clone(),
+                                                    );
+                                                }
                                             }
                                         },
                                     );
@@ -457,6 +480,22 @@ impl eframe::App for VoxApp {
                                         }
                                     }
                                 });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Register vox:// links").clicked() {
+                                self.protocol_status = Some(match register_protocol_handler() {
+                                    Ok(msg) => msg,
+                                    Err(err) => err,
+                                });
+                            }
+                            if let Some(st) = &self.protocol_status {
+                                ui.label(
+                                    egui::RichText::new(st)
+                                        .size(11.5)
+                                        .color(egui::Color32::from_rgb(150, 210, 175)),
+                                );
+                            }
                         });
                     }
 

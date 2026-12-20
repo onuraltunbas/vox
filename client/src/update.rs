@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,12 +12,21 @@ const FALLBACK_DOWNLOAD_URL: &str = "https://getvox.duckdns.org";
 pub struct UpdateInfo {
     pub version: String,
     pub url: String,
+    pub asset_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
     tag_name: String,
     html_url: Option<String>,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
 }
 
 /// Parses a semver-like string such as "v0.1.2" or "0.1.2" into (major, minor, patch).
@@ -40,8 +50,18 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
+fn target_asset_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "vox-client-windows-x86_64.exe"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "vox-client-linux-x86_64"
+    }
+}
+
 /// Spawns a non-blocking background check against GitHub Releases.
-/// Silently ignores network or parsing errors so startup is never delayed.
 pub fn spawn_update_check(slot: Arc<Mutex<Option<UpdateInfo>>>) {
     let _ = std::thread::Builder::new()
         .name("vox-update-check".into())
@@ -70,11 +90,140 @@ pub fn spawn_update_check(slot: Arc<Mutex<Option<UpdateInfo>>>) {
                 let url = release
                     .html_url
                     .unwrap_or_else(|| FALLBACK_DOWNLOAD_URL.to_string());
+                let want = target_asset_name();
+                let asset_url = release
+                    .assets
+                    .into_iter()
+                    .find(|a| a.name == want)
+                    .map(|a| a.browser_download_url);
                 if let Ok(mut guard) = slot.lock() {
-                    *guard = Some(UpdateInfo { version, url });
+                    *guard = Some(UpdateInfo {
+                        version,
+                        url,
+                        asset_url,
+                    });
                 }
             }
         });
+}
+
+/// Downloads the latest platform binary, atomically swaps the current executable,
+/// and relaunches VOX. Returns an error message on failure so UI can fall back to browser.
+pub fn spawn_self_update(asset_url: String, status_slot: Arc<Mutex<Option<String>>>) {
+    let _ = std::thread::Builder::new()
+        .name("vox-self-update".into())
+        .spawn(move || {
+            let set_status = |s: &str| {
+                if let Ok(mut g) = status_slot.lock() {
+                    *g = Some(s.to_string());
+                }
+            };
+            set_status("Downloading update...");
+
+            let agent = ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(60))
+                .build();
+            let resp = match agent
+                .get(&asset_url)
+                .set("User-Agent", &format!("vox-client/{CURRENT_VERSION}"))
+                .call()
+            {
+                Ok(r) => r,
+                Err(_) => {
+                    set_status("Download failed. Use Download button.");
+                    return;
+                }
+            };
+
+            let mut bytes = Vec::with_capacity(12 * 1024 * 1024);
+            if resp.into_reader().read_to_end(&mut bytes).is_err() || bytes.len() < 100_000 {
+                set_status("Invalid update file. Use Download button.");
+                return;
+            }
+
+            let Ok(exe_path) = std::env::current_exe() else {
+                set_status("Cannot locate executable.");
+                return;
+            };
+            let new_path = exe_path.with_extension("new");
+            let old_path = exe_path.with_extension("old");
+
+            if std::fs::write(&new_path, &bytes).is_err() {
+                set_status("Cannot write update. Use Download button.");
+                return;
+            }
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&new_path, std::fs::Permissions::from_mode(0o755));
+            }
+
+            let _ = std::fs::remove_file(&old_path);
+            if std::fs::rename(&exe_path, &old_path).is_err() {
+                let _ = std::fs::remove_file(&new_path);
+                set_status("Cannot replace running binary.");
+                return;
+            }
+            if std::fs::rename(&new_path, &exe_path).is_err() {
+                let _ = std::fs::rename(&old_path, &exe_path);
+                set_status("Update failed, restored previous version.");
+                return;
+            }
+
+            set_status("Restarting...");
+            let _ = std::process::Command::new(&exe_path).spawn();
+            std::process::exit(0);
+        });
+}
+
+/// Registers the `vox://` invite URL scheme for the current user (no admin/sudo required).
+pub fn register_protocol_handler() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_str = exe.to_string_lossy();
+
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var("HOME").map_err(|_| "HOME not set".to_string())?;
+        let app_dir = std::path::PathBuf::from(home).join(".local/share/applications");
+        std::fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
+        let desktop_path = app_dir.join("vox.desktop");
+        let content = format!(
+            "[Desktop Entry]\nName=VOX\nExec=\"{exe_str}\" %u\nType=Application\nTerminal=false\nMimeType=x-scheme-handler/vox;\n"
+        );
+        std::fs::write(&desktop_path, content).map_err(|e| e.to_string())?;
+        let _ = std::process::Command::new("xdg-mime")
+            .args(["default", "vox.desktop", "x-scheme-handler/vox"])
+            .status();
+        Ok("vox:// links registered!".to_string())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let cmd_val = format!("\"{exe_str}\" \"%1\"");
+        let s1 = std::process::Command::new("reg")
+            .args(["add", r"HKCU\Software\Classes\vox", "/ve", "/d", "URL:VOX Invite Protocol", "/f"])
+            .status()
+            .map_err(|e| e.to_string())?;
+        let s2 = std::process::Command::new("reg")
+            .args(["add", r"HKCU\Software\Classes\vox", "/v", "URL Protocol", "/d", "", "/f"])
+            .status()
+            .map_err(|e| e.to_string())?;
+        let s3 = std::process::Command::new("reg")
+            .args(["add", r"HKCU\Software\Classes\vox\shell\open\command", "/ve", "/d", &cmd_val, "/f"])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if s1.success() && s2.success() && s3.success() {
+            Ok("vox:// links registered!".to_string())
+        } else {
+            Err("Registry registration failed.".to_string())
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Err("Not supported on this platform.".to_string())
+    }
 }
 
 /// Opens a URL in the user's default browser on Windows or Linux.
