@@ -3,13 +3,15 @@ name: CI
 on:
   push:
     branches: ["main"]
+    tags: ["v*"]
   pull_request:
     branches: ["main"]
-  release:
-    types: [published]
 
 env:
   CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
 
 jobs:
   build-and-test:
@@ -48,11 +50,16 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --workspace
 
+      - name: Prepare versioned binary name
+        shell: bash
+        run: |
+          cp "target/release/vox-client${{ matrix.artifact_ext }}" "vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}"
+
       - name: Upload client artifact
         uses: actions/upload-artifact@v4
         with:
           name: vox-client-${{ matrix.target_name }}
-          path: target/release/vox-client${{ matrix.artifact_ext }}
+          path: vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}
 
       - name: Upload server artifact
         if: runner.os == 'Linux'
@@ -60,3 +67,9 @@ jobs:
         with:
           name: vox-server-${{ matrix.target_name }}
           path: target/release/vox-server
+
+      - name: Attach binary to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}

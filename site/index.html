@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VOX — 5 Kişilik Sesli Oda</title>
+  <title>VOX</title>
   <style>
     :root {
       --bg: #111318;
       --card: #1a1d24;
       --border: #2a2f3a;
-      --text: #ebEEF5;
+      --text: #ebeef5;
       --muted: #969ead;
       --accent: #5ce098;
       --accent-dark: #2ea066;
@@ -32,28 +32,28 @@
       border-bottom: 1px solid var(--border);
     }
     h1 {
-      font-size: 2.2rem;
+      font-size: 2.1rem;
       letter-spacing: 0.06em;
       color: var(--accent);
       margin-bottom: 8px;
     }
     .tagline {
       color: var(--muted);
-      font-size: 1.05rem;
+      font-size: 1rem;
     }
-    .links {
-      margin-top: 20px;
+    .header-links {
+      margin-top: 18px;
       display: flex;
       flex-wrap: wrap;
-      gap: 12px;
+      gap: 10px;
     }
     a.btn {
       display: inline-block;
-      padding: 10px 18px;
+      padding: 8px 16px;
       border-radius: 6px;
       text-decoration: none;
       font-weight: 600;
-      font-size: 0.95rem;
+      font-size: 0.9rem;
       border: 1px solid var(--border);
       color: var(--text);
       background: var(--card);
@@ -63,51 +63,64 @@
       border-color: var(--accent-dark);
       color: #fff;
     }
-    a.btn:hover { opacity: 0.9; }
-    section {
-      margin-bottom: 32px;
-    }
+    a.btn:hover { opacity: 0.88; }
+    section { margin-bottom: 34px; }
     h2 {
-      font-size: 1.2rem;
-      margin-bottom: 10px;
+      font-size: 1.15rem;
+      margin-bottom: 12px;
       color: var(--text);
     }
     p, li {
       color: #d6dbe6;
-      font-size: 0.97rem;
+      font-size: 0.96rem;
     }
-    ul {
-      padding-left: 20px;
-    }
-    li { margin-bottom: 6px; }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 5px; }
     .release {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 18px 20px;
+      margin-bottom: 16px;
     }
     .release-head {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      margin-bottom: 10px;
       flex-wrap: wrap;
       gap: 8px;
+      margin-bottom: 10px;
     }
     .version {
       font-weight: 700;
+      font-size: 1.05rem;
       color: var(--accent);
+    }
+    .badge {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--bg);
+      background: var(--accent);
+      padding: 2px 8px;
+      border-radius: 4px;
+      margin-left: 8px;
     }
     .date {
       font-size: 0.85rem;
       color: var(--muted);
     }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      background: var(--card);
-      padding: 2px 6px;
-      border-radius: 4px;
-      font-size: 0.9em;
+    .downloads {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .dl-note {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-top: 8px;
     }
     footer {
       margin-top: 48px;
@@ -124,62 +137,69 @@
   <main>
     <header>
       <h1>VOX</h1>
-      <p class="tagline">Açık kaynak, sade, düşük gecikmeli 5 kişilik sesli konuşma uygulaması. Windows ve Linux birlikte çalışır.</p>
-      <div class="links">
-        <a class="btn primary" href="https://github.com/onuraltunbas/vox" target="_blank" rel="noopener">GitHub Deposu</a>
-        <a class="btn" href="https://github.com/onuraltunbas/vox/actions" target="_blank" rel="noopener">Derlemeler (Windows / Linux)</a>
-        <a class="btn" href="https://github.com/onuraltunbas/vox/releases" target="_blank" rel="noopener">Sürümler</a>
+      <p class="tagline">Açık kaynak, sade ve hızlı 5 kişilik sesli konuşma uygulaması. Windows ve Linux birlikte çalışır.</p>
+      <div class="header-links">
+        <a class="btn primary" href="https://github.com/onuraltunbas/vox" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn" href="https://github.com/onuraltunbas/vox/releases" target="_blank" rel="noopener">Tüm Sürümler</a>
       </div>
     </header>
 
     <section>
       <h2>Nedir?</h2>
-      <p>VOX, karmaşık menüler olmadan arkadaşlarınla 5 saniye içinde sesli konuşmaya başlamak için Rust ile geliştirilmiş küçük ve hızlı bir masaüstü programıdır. Windows ve Ubuntu/Linux kullanıcıları aynı odada karşılıklı konuşabilir.</p>
+      <p>VOX, karmaşık menüler olmadan arkadaşlarınla kısa sürede sesli odaya geçip konuşabilmen için geliştirilmiş masaüstü bir programdır. En fazla 5 kişilik odalar desteklenir. Oda sahibi ayrıldığında oda kapanır.</p>
     </section>
 
     <section>
       <h2>Özellikler</h2>
       <ul>
-        <li><strong>Sabit 5 kişilik oda</strong> (oda sahibi ayrıldığında oda kapanır).</li>
-        <li><strong>Otomatik 6 karakterli oda kodu</strong> ve isteğe bağlı parola (Argon2id).</li>
-        <li><strong>Düşük gecikmeli ses motoru:</strong> 48 kHz mono Opus (20 ms, 48 kbps), UDP aktarım, adaptif jitter buffer, FEC ve PLC.</li>
-        <li><strong>İstemci tarafında mikser:</strong> Her kişinin ses seviyesini ayrı ayarlama (kalıcı), susturma, konuşma göstergesi ve clipping önleyen soft-knee limiter.</li>
-        <li><strong>Şifreli ses paketleri:</strong> ChaCha20-Poly1305 AEAD.</li>
-        <li><strong>Çift platform:</strong> Windows ve Ubuntu/Linux desteği, sade masaüstü arayüz ve isteğe bağlı <code>--cli</code> modu.</li>
+        <li>Sabit 5 kişilik oda ve otomatik 6 karakterli oda kodu.</li>
+        <li>İsteğe bağlı oda parolası.</li>
+        <li>Düşük gecikmeli ses aktarımı ve birden fazla kişi aynı anda konuştuğunda dengeli ses çıkışı.</li>
+        <li>Her katılımcı için ayrı ve kalıcı ses seviyesi ayarı, susturma ve konuşma göstergesi.</li>
+        <li>Windows ve Linux arasında karşılıklı kullanım.</li>
       </ul>
     </section>
 
     <section>
-      <h2>Sürüm Notları</h2>
+      <h2>Sürümler ve İndirme</h2>
+      <p class="dl-note" style="margin-top:0; margin-bottom:14px;">Yeni sürümler eklendikçe üstte listelenir. Eski sürümler silinmez, aşağıdan indirilebilir.</p>
+
       <div class="release">
         <div class="release-head">
-          <span class="version">v0.1.0 — İlk Çalışan Sürüm</span>
+          <div>
+            <span class="version">v0.1.0</span>
+            <span class="badge">Güncel</span>
+          </div>
           <span class="date">20 Aralık 2026</span>
         </div>
         <ul>
-          <li><code>vox-shared</code>, <code>vox-server</code> ve <code>vox-client</code> Cargo workspace mimarisi oluşturuldu.</li>
-          <li>ChaCha20-Poly1305 şifreli UDP ses aktarımı ve TCP kontrol kanalı eklendi.</li>
-          <li>Sabit 5 kişilik oda yönetimi, 6 karakterli oda kodu ve isteğe bağlı Argon2id parola koruması eklendi.</li>
-          <li>CPAL ses yakalama/çalma, statik derlenen Opus, adaptif jitter buffer ve soft-knee limiter mikseri eklendi.</li>
-          <li>Sade koyu masaüstü arayüz (<code>eframe</code>/<code>egui</code>) ve kalıcı kullanıcı ses ayarları eklendi.</li>
-          <li>GitHub Actions ile otomatik Windows (<code>.exe</code>) ve Linux derlemeleri ayarlandı.</li>
-          <li>MIT + Apache-2.0 açık kaynak lisansları ve katkı/güvenlik belgeleri eklendi.</li>
+          <li>İlk çalışan sürüm yayınlandı.</li>
+          <li>Windows ve Linux istemci desteği eklendi.</li>
+          <li>5 kişilik oda oluşturma, 6 karakterli kodla katılma ve isteğe bağlı parola desteği eklendi.</li>
+          <li>Kişi başı kalıcı ses ayarı, susturma ve konuşma göstergesi eklendi.</li>
+          <li>Sade masaüstü arayüzü ve temel komut satırı modu eklendi.</li>
+          <li>MIT ve Apache-2.0 açık kaynak lisansları eklendi.</li>
         </ul>
+        <div class="downloads">
+          <a class="btn primary" href="https://github.com/onuraltunbas/vox/releases/download/v0.1.0/vox-client-windows-x86_64.exe">Windows İndir (.exe)</a>
+          <a class="btn" href="https://github.com/onuraltunbas/vox/releases/download/v0.1.0/vox-client-linux-x86_64">Linux İndir (x86_64)</a>
+          <a class="btn" href="https://github.com/onuraltunbas/vox/releases/tag/v0.1.0" target="_blank" rel="noopener">Sürüm Sayfası</a>
+        </div>
       </div>
     </section>
 
     <section>
-      <h2>Yol Haritası</h2>
+      <h2>Planlanan Geliştirmeler</h2>
       <ul>
-        <li>Kontrol kanalı için TLS ve tam uçtan uca grup anahtarı (E2EE).</li>
-        <li>Otomatik yeniden bağlanma ve mikrofon/kulaklık seçimi.</li>
-        <li>İkinci aşamada yapay zekâ destekli gürültü engelleme.</li>
+        <li>Otomatik yeniden bağlanma ve cihaz seçimi.</li>
+        <li>Ek güvenlik iyileştirmeleri.</li>
+        <li>İkinci aşamada gürültü engelleme.</li>
       </ul>
     </section>
 
     <footer>
       <p>
-        Geliştiren: Onur Altunbaş · Lisans: MIT veya Apache-2.0 ·
+        Onur Altunbaş · MIT veya Apache-2.0 Lisansı ·
         <a href="https://github.com/onuraltunbas/vox" target="_blank" rel="noopener">github.com/onuraltunbas/vox</a>
       </p>
     </footer>
