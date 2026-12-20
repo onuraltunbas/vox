@@ -62,11 +62,49 @@ jobs:
         run: |
           cp "target/release/vox-client${{ matrix.artifact_ext }}" "vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}"
 
+      - name: Build Linux .deb package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          VER="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          PKG="vox-client_${VER}_amd64"
+          mkdir -p "${PKG}/DEBIAN" "${PKG}/usr/bin" "${PKG}/usr/share/applications"
+          cp "target/release/vox-client" "${PKG}/usr/bin/vox-client"
+          chmod 755 "${PKG}/usr/bin/vox-client"
+          cat <<EOF > "${PKG}/DEBIAN/control"
+          Package: vox-client
+          Version: ${VER}
+          Section: sound
+          Priority: optional
+          Architecture: amd64
+          Depends: libasound2 | libasound2t64
+          Maintainer: Onur Altunbas <https://github.com/onuraltunbas/vox>
+          Description: Lightweight low-latency 5-person voice chat desktop client
+          EOF
+          cat <<EOF > "${PKG}/usr/share/applications/vox.desktop"
+          [Desktop Entry]
+          Name=VOX
+          Exec=/usr/bin/vox-client %u
+          Type=Application
+          Terminal=false
+          Categories=AudioVideo;Network;
+          MimeType=x-scheme-handler/vox;
+          EOF
+          dpkg-deb --build "${PKG}"
+          mv "${PKG}.deb" "vox-client-linux-x86_64.deb"
+
       - name: Upload client artifact
         uses: actions/upload-artifact@v4
         with:
           name: vox-client-${{ matrix.target_name }}
           path: vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}
+
+      - name: Upload Linux .deb artifact
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vox-client-linux-deb
+          path: vox-client-linux-x86_64.deb
 
       - name: Upload server artifact
         if: runner.os == 'Linux'
@@ -79,4 +117,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}
+          files: |
+            vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}
+            ${{ runner.os == 'Linux' && 'vox-client-linux-x86_64.deb' || '' }}

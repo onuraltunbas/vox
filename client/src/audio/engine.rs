@@ -285,90 +285,99 @@ impl VoiceEngine {
             std::thread::Builder::new()
                 .name("vox-cpal".into())
                 .spawn(move || {
-                    let host = cpal::default_host();
+                    let mut in_err = Arc::new(AtomicBool::new(false));
+                    let mut out_err = Arc::new(AtomicBool::new(false));
 
-                    let selected_in = preferred_in
-                        .as_deref()
-                        .and_then(|name| {
-                            host.input_devices()
-                                .ok()
-                                .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(name)))
-                        })
-                        .or_else(|| host.default_input_device());
-
-                    let input_stream = match selected_in {
-                        Some(device) => {
-                            if let Ok(name) = device.name() {
-                                if let Ok(mut g) = shared_dev.active_in_name.lock() {
-                                    *g = name;
-                                }
-                            }
-                            if let Ok(cfg) = device.default_input_config() {
-                                shared_dev.input_rate_hz.store(cfg.sample_rate().0, Ordering::Relaxed);
-                                shared_dev.input_channels.store(cfg.channels() as u32, Ordering::Relaxed);
-                                if let Ok(mut g) = shared_dev.input_format.lock() {
-                                    *g = format!("{:?}", cfg.sample_format());
-                                }
-                            }
-                            match start_input_stream(&device, cap_tx) {
-                                Ok(stream) => {
-                                    let _ = stream.play();
-                                    Some(stream)
-                                }
-                                Err(e) => {
-                                    warn!("Could not start microphone stream: {e}");
-                                    None
-                                }
+                    let open_input = |err_flag: Arc<AtomicBool>, tx: Sender<Vec<f32>>| -> Option<Stream> {
+                        let host = cpal::default_host();
+                        let selected_in = preferred_in
+                            .as_deref()
+                            .and_then(|name| {
+                                host.input_devices()
+                                    .ok()
+                                    .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(name)))
+                            })
+                            .or_else(|| host.default_input_device());
+                        let device = selected_in?;
+                        if let Ok(name) = device.name() {
+                            if let Ok(mut g) = shared_dev.active_in_name.lock() {
+                                *g = name;
                             }
                         }
-                        None => {
-                            warn!("No default input device found; running in listen-only mode.");
-                            None
+                        if let Ok(cfg) = device.default_input_config() {
+                            shared_dev.input_rate_hz.store(cfg.sample_rate().0, Ordering::Relaxed);
+                            shared_dev.input_channels.store(cfg.channels() as u32, Ordering::Relaxed);
+                            if let Ok(mut g) = shared_dev.input_format.lock() {
+                                *g = format!("{:?}", cfg.sample_format());
+                            }
+                        }
+                        match start_input_stream(&device, tx, err_flag) {
+                            Ok(stream) => {
+                                let _ = stream.play();
+                                Some(stream)
+                            }
+                            Err(e) => {
+                                warn!("Could not start microphone stream: {e}");
+                                None
+                            }
                         }
                     };
 
-                    let selected_out = preferred_out
-                        .as_deref()
-                        .and_then(|name| {
-                            host.output_devices()
-                                .ok()
-                                .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(name)))
-                        })
-                        .or_else(|| host.default_output_device());
-
-                    let output_stream = match selected_out {
-                        Some(device) => {
-                            if let Ok(name) = device.name() {
-                                if let Ok(mut g) = shared_dev.active_out_name.lock() {
-                                    *g = name;
-                                }
-                            }
-                            if let Ok(cfg) = device.default_output_config() {
-                                shared_dev.output_rate_hz.store(cfg.sample_rate().0, Ordering::Relaxed);
-                                shared_dev.output_channels.store(cfg.channels() as u32, Ordering::Relaxed);
-                                if let Ok(mut g) = shared_dev.output_format.lock() {
-                                    *g = format!("{:?}", cfg.sample_format());
-                                }
-                            }
-                            match start_output_stream(&device, play_rx, shared_dev.clone()) {
-                                Ok(stream) => {
-                                    let _ = stream.play();
-                                    Some(stream)
-                                }
-                                Err(e) => {
-                                    warn!("Could not start speaker stream: {e}");
-                                    None
-                                }
+                    let open_output = |err_flag: Arc<AtomicBool>, rx: Receiver<Vec<f32>>| -> Option<Stream> {
+                        let host = cpal::default_host();
+                        let selected_out = preferred_out
+                            .as_deref()
+                            .and_then(|name| {
+                                host.output_devices()
+                                    .ok()
+                                    .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(name)))
+                            })
+                            .or_else(|| host.default_output_device());
+                        let device = selected_out?;
+                        if let Ok(name) = device.name() {
+                            if let Ok(mut g) = shared_dev.active_out_name.lock() {
+                                *g = name;
                             }
                         }
-                        None => {
-                            warn!("No default output device found; running headless.");
-                            None
+                        if let Ok(cfg) = device.default_output_config() {
+                            shared_dev.output_rate_hz.store(cfg.sample_rate().0, Ordering::Relaxed);
+                            shared_dev.output_channels.store(cfg.channels() as u32, Ordering::Relaxed);
+                            if let Ok(mut g) = shared_dev.output_format.lock() {
+                                *g = format!("{:?}", cfg.sample_format());
+                            }
+                        }
+                        match start_output_stream(&device, rx, shared_dev.clone(), err_flag) {
+                            Ok(stream) => {
+                                let _ = stream.play();
+                                Some(stream)
+                            }
+                            Err(e) => {
+                                warn!("Could not start speaker stream: {e}");
+                                None
+                            }
                         }
                     };
+
+                    let mut input_stream = open_input(in_err.clone(), cap_tx.clone());
+                    let mut output_stream = open_output(out_err.clone(), play_rx.clone());
 
                     while !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(50));
+                        std::thread::sleep(Duration::from_millis(250));
+                        // Auto-recover if a headset/mic was unplugged or reset mid-call.
+                        if in_err.load(Ordering::Relaxed) {
+                            warn!("Microphone stream error detected; attempting auto-recovery...");
+                            drop(input_stream.take());
+                            std::thread::sleep(Duration::from_millis(300));
+                            in_err = Arc::new(AtomicBool::new(false));
+                            input_stream = open_input(in_err.clone(), cap_tx.clone());
+                        }
+                        if out_err.load(Ordering::Relaxed) {
+                            warn!("Speaker stream error detected; attempting auto-recovery...");
+                            drop(output_stream.take());
+                            std::thread::sleep(Duration::from_millis(300));
+                            out_err = Arc::new(AtomicBool::new(false));
+                            output_stream = open_output(out_err.clone(), play_rx.clone());
+                        }
                     }
                     drop(input_stream);
                     drop(output_stream);
@@ -641,7 +650,11 @@ impl Drop for VoiceEngine {
     }
 }
 
-fn start_input_stream(device: &cpal::Device, tx: Sender<Vec<f32>>) -> Result<Stream> {
+fn start_input_stream(
+    device: &cpal::Device,
+    tx: Sender<Vec<f32>>,
+    err_flag: Arc<AtomicBool>,
+) -> Result<Stream> {
     let supported = device.default_input_config()?;
     let config: StreamConfig = supported.clone().into();
     let channels = config.channels as usize;
@@ -649,7 +662,10 @@ fn start_input_stream(device: &cpal::Device, tx: Sender<Vec<f32>>) -> Result<Str
     let mut resampler = FrameResampler::new(sample_rate);
     let mut mono_buf = Vec::with_capacity(2048);
 
-    let err_fn = |err| warn!("Audio input error: {err}");
+    let err_fn = move |err| {
+        warn!("Audio input error: {err}");
+        err_flag.store(true, Ordering::Relaxed);
+    };
     let stream = match supported.sample_format() {
         SampleFormat::F32 => device.build_input_stream(
             &config,
@@ -690,6 +706,7 @@ fn start_output_stream(
     device: &cpal::Device,
     rx: Receiver<Vec<f32>>,
     shared: Arc<AudioSharedState>,
+    err_flag: Arc<AtomicBool>,
 ) -> Result<Stream> {
     let supported = device.default_output_config()?;
     let config: StreamConfig = supported.clone().into();
@@ -717,7 +734,10 @@ fn start_output_stream(
     };
 
     let shared_f32 = shared.clone();
-    let err_fn = |err| warn!("Audio output error: {err}");
+    let err_fn = move |err| {
+        warn!("Audio output error: {err}");
+        err_flag.store(true, Ordering::Relaxed);
+    };
     let stream = match supported.sample_format() {
         SampleFormat::F32 => device.build_output_stream(
             &config,
