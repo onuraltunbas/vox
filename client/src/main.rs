@@ -131,6 +131,7 @@ fn run_cli(rt: tokio::runtime::Runtime, command: Option<CliCommand>) -> Result<(
             Ok(UiEvent::PeerMuted { user_id, muted }) => {
                 println!("* user {user_id} muted={muted}");
             }
+            Ok(UiEvent::PingUpdated(_)) => {}
             Ok(UiEvent::RoomClosed(reason)) => {
                 println!("Room closed: {reason}");
                 break;

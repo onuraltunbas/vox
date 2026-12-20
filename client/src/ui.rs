@@ -36,6 +36,7 @@ pub struct VoxApp {
     update_dismissed: bool,
     input_devices: Vec<String>,
     output_devices: Vec<String>,
+    ping_ms: Option<u32>,
 }
 
 impl VoxApp {
@@ -43,6 +44,9 @@ impl VoxApp {
         let settings = AppSettings::load();
         let audio = Arc::new(AudioSharedState::new(settings.master_volume));
         audio.ai_denoise.store(settings.ai_denoise, Ordering::Relaxed);
+        audio
+            .echo_suppression
+            .store(settings.echo_suppression, Ordering::Relaxed);
         audio.set_devices(settings.input_device.clone(), settings.output_device.clone());
         let (input_devices, output_devices) = list_audio_devices();
         let available_update = Arc::new(Mutex::new(None));
@@ -61,6 +65,7 @@ impl VoxApp {
             update_dismissed: false,
             input_devices,
             output_devices,
+            ping_ms: None,
         }
     }
 
@@ -138,6 +143,9 @@ impl VoxApp {
                             p.muted = muted;
                         }
                     }
+                }
+                UiEvent::PingUpdated(ms) => {
+                    self.ping_ms = Some(ms);
                 }
                 UiEvent::RoomClosed(reason) => {
                     self.conn = None;
@@ -461,11 +469,25 @@ impl eframe::App for VoxApp {
                         });
 
                         ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new(format!("Katılımcılar ({}/{MAX_ROOM_USERS})", peers.len()))
-                                .size(12.0)
-                                .color(egui::Color32::from_rgb(150, 158, 173)),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Katılımcılar ({}/{MAX_ROOM_USERS})", peers.len()))
+                                    .size(12.0)
+                                    .color(egui::Color32::from_rgb(150, 158, 173)),
+                            );
+                            if let Some(ms) = self.ping_ms {
+                                let ping_color = if ms < 80 {
+                                    egui::Color32::from_rgb(78, 224, 130)
+                                } else if ms < 160 {
+                                    egui::Color32::from_rgb(240, 200, 75)
+                                } else {
+                                    egui::Color32::from_rgb(245, 100, 100)
+                                };
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(egui::RichText::new(format!("{ms} ms")).size(12.0).color(ping_color));
+                                });
+                            }
+                        });
                         ui.add_space(8.0);
 
                         let mut changed_volumes = false;
@@ -569,15 +591,32 @@ impl eframe::App for VoxApp {
                             }
                         });
 
-                        if ui
-                            .checkbox(&mut self.settings.ai_denoise, "AI Gürültü Engelleme")
-                            .changed()
-                        {
-                            self.audio
-                                .ai_denoise
-                                .store(self.settings.ai_denoise, Ordering::Relaxed);
-                            self.settings.save();
-                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .checkbox(&mut self.settings.ai_denoise, "AI Gürültü")
+                                .changed()
+                            {
+                                self.audio
+                                    .ai_denoise
+                                    .store(self.settings.ai_denoise, Ordering::Relaxed);
+                                self.settings.save();
+                            }
+                            if ui
+                                .checkbox(&mut self.settings.echo_suppression, "Yankı Azaltma")
+                                .changed()
+                            {
+                                self.audio
+                                    .echo_suppression
+                                    .store(self.settings.echo_suppression, Ordering::Relaxed);
+                                self.settings.save();
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::ProgressBar::new(self.audio.self_level())
+                                .desired_height(6.0)
+                                .fill(egui::Color32::from_rgb(78, 224, 130)),
+                        );
 
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {

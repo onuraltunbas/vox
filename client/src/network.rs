@@ -25,6 +25,7 @@ pub enum UiEvent {
     PeerJoined(PeerInfo),
     PeerLeft(u32),
     PeerMuted { user_id: u32, muted: bool },
+    PingUpdated(u32),
     RoomClosed(String),
     Disconnected(String),
     Error(String),
@@ -167,13 +168,15 @@ impl ActiveConnection {
                     return;
                 }
 
-                let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
+                let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
                 heartbeat.tick().await;
+                let mut last_ping_sent: Option<std::time::Instant> = None;
                 let drop_for_reconnect: bool;
 
                 loop {
                     tokio::select! {
                         _ = heartbeat.tick() => {
+                            last_ping_sent = Some(std::time::Instant::now());
                             if write_frame(&mut writer, &ClientMessage::Ping).await.is_err() {
                                 drop_for_reconnect = true;
                                 break;
@@ -262,7 +265,12 @@ impl ActiveConnection {
                                         let _ = event_tx.send(UiEvent::Error(message));
                                         break 'outer;
                                     }
-                                    ServerMessage::Pong => {}
+                                    ServerMessage::Pong => {
+                                        if let Some(sent) = last_ping_sent.take() {
+                                            let ms = sent.elapsed().as_millis().min(9999) as u32;
+                                            let _ = event_tx.send(UiEvent::PingUpdated(ms));
+                                        }
+                                    }
                                 },
                                 Ok(None) | Err(_) => {
                                     drop_for_reconnect = true;

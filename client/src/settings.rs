@@ -16,6 +16,8 @@ pub struct AppSettings {
     pub peer_volumes: HashMap<String, f32>,
     #[serde(default = "default_true")]
     pub ai_denoise: bool,
+    #[serde(default = "default_true")]
+    pub echo_suppression: bool,
     #[serde(default)]
     pub input_device: Option<String>,
     #[serde(default)]
@@ -29,6 +31,7 @@ impl Default for AppSettings {
             master_volume: 1.0,
             peer_volumes: HashMap::new(),
             ai_denoise: true,
+            echo_suppression: true,
             input_device: None,
             output_device: None,
         }

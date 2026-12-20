@@ -44,6 +44,9 @@ pub fn list_audio_devices() -> (Vec<String>, Vec<String>) {
 pub struct AudioSharedState {
     pub self_muted: AtomicBool,
     pub ai_denoise: AtomicBool,
+    pub echo_suppression: AtomicBool,
+    pub remote_speaking: AtomicBool,
+    pub self_level_bits: std::sync::atomic::AtomicU32,
     pub input_device: Mutex<Option<String>>,
     pub output_device: Mutex<Option<String>>,
     pub peer_gains: Mutex<HashMap<u32, f32>>,
@@ -58,6 +61,9 @@ impl AudioSharedState {
         Self {
             self_muted: AtomicBool::new(false),
             ai_denoise: AtomicBool::new(true),
+            echo_suppression: AtomicBool::new(true),
+            remote_speaking: AtomicBool::new(false),
+            self_level_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()),
             input_device: Mutex::new(None),
             output_device: Mutex::new(None),
             peer_gains: Mutex::new(HashMap::new()),
@@ -65,6 +71,14 @@ impl AudioSharedState {
             master_gain: Mutex::new(master_gain),
             last_spoke: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_self_level(&self, rms: f32) {
+        self.self_level_bits.store(rms.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn self_level(&self) -> f32 {
+        f32::from_bits(self.self_level_bits.load(Ordering::Relaxed))
     }
 
     pub fn set_devices(&self, input: Option<String>, output: Option<String>) {
@@ -366,15 +380,27 @@ impl VoiceEngine {
                             continue;
                         };
                         if shared.self_muted.load(Ordering::Relaxed) {
+                            shared.set_self_level(0.0);
                             continue;
                         }
                         let ai_on = shared.ai_denoise.load(Ordering::Relaxed);
-                        let (should_send, speaking, _rms) = processor.process(&mut frame, ai_on);
+                        let (should_send, speaking, rms) = processor.process(&mut frame, ai_on);
+                        shared.set_self_level((rms * 4.5).clamp(0.0, 1.0));
                         if speaking {
                             shared.mark_speaking(user_id);
                         }
                         if !should_send {
                             continue;
+                        }
+                        // Lightweight software echo suppression when remote audio is active
+                        // on laptop speaker + built-in mic setups.
+                        if shared.echo_suppression.load(Ordering::Relaxed)
+                            && shared.remote_speaking.load(Ordering::Relaxed)
+                            && rms < 0.045
+                        {
+                            for s in frame.iter_mut() {
+                                *s *= 0.25;
+                            }
                         }
                         match encoder.encode_float(&frame, &mut out_buf) {
                             Ok(n) => {
@@ -458,6 +484,9 @@ impl VoiceEngine {
                             .map(|(uid, buf)| (*uid, buf.as_slice()))
                             .collect();
                         mix_frames(&refs, &gains, &mutes, master, &mut mixed);
+                        shared
+                            .remote_speaking
+                            .store(rms_level(&mixed) > 0.015, Ordering::Relaxed);
                         // Prevent latency buildup if mixer drifts slightly ahead of audio output.
                         if play_tx.len() <= 6 {
                             let _ = play_tx.try_send(mixed.clone());
