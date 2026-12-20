@@ -96,6 +96,7 @@
       margin-right: 8px;
       background: #5a6270;
     }
+    .dot.speaking { background: #4ee082; }
     .dot.muted { background: #c84b4b; }
     .hidden { display: none; }
     .room-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
@@ -107,7 +108,7 @@
 <body>
   <div class="panel">
     <div class="notice">
-      Browser mode is for quick access. For the lowest latency and most stable audio,
+      Browser mode is for quick access. For the lowest latency, 48 kHz Opus audio, and AI noise suppression,
       <a href="/">download the desktop app (Windows / Linux)</a>.
     </div>
 
@@ -147,7 +148,7 @@
         <button id="leaveBtn" style="flex:1;">LEAVE ROOM</button>
       </div>
       <div id="roomNote" class="meta" style="margin-top:10px;margin-bottom:0;">
-        Room sync is live. Full low-latency Opus/UDP voice requires the desktop app.
+        Live voice active over encrypted WebSocket (16 kHz PCM).
       </div>
     </div>
 
@@ -155,6 +156,7 @@
   </div>
 
   <script>
+    const TARGET_RATE = 16000;
     const wsUrl = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
     let ws = null;
     let selfUserId = null;
@@ -163,6 +165,11 @@
     let muted = false;
     let pingTimer = null;
     let lastPingSent = 0;
+    let audioCtx = null;
+    let mediaStream = null;
+    let micNode = null;
+    const peerNextTime = new Map();
+    const lastSpoke = new Map();
 
     const $ = (id) => document.getElementById(id);
     const showError = (msg) => {
@@ -171,18 +178,89 @@
     };
     const clearError = () => $("errorText").classList.add("hidden");
 
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
     function renderPeers() {
+      const now = performance.now();
       $("peerCountLabel").textContent = `Participants (${peers.length}/5)`;
       $("peerList").innerHTML = peers.map(p => {
         const star = p.is_owner ? " ★" : "";
         const you = p.user_id === selfUserId ? " (You)" : "";
-        const dotCls = p.muted ? "dot muted" : "dot";
-        return `<div class="peer"><span><span class="${dotCls}"></span>${escapeHtml(p.display_name)}${star}${you}</span><span style="color:var(--muted);font-size:0.8rem;">${p.muted ? "Muted" : "Active"}</span></div>`;
+        const speaking = (now - (lastSpoke.get(p.user_id) || 0)) < 320;
+        const dotCls = p.muted ? "dot muted" : (speaking ? "dot speaking" : "dot");
+        return `<div class="peer"><span><span class="${dotCls}"></span>${escapeHtml(p.display_name)}${star}${you}</span><span style="color:var(--muted);font-size:0.8rem;">${p.muted ? "Muted" : (speaking ? "Speaking" : "Idle")}</span></div>`;
       }).join("");
     }
+    setInterval(() => {
+      if (!$("roomView").classList.contains("hidden")) renderPeers();
+    }, 180);
 
-    function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    function downsampleTo16k(floatBuf, inRate) {
+      const ratio = inRate / TARGET_RATE;
+      const outLen = Math.floor(floatBuf.length / ratio);
+      const out = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const idx = Math.floor(i * ratio);
+        const s = Math.max(-1, Math.min(1, floatBuf[idx] || 0));
+        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      return out;
+    }
+
+    async function startBrowserAudio() {
+      try {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        });
+        const src = audioCtx.createMediaStreamSource(mediaStream);
+        micNode = audioCtx.createScriptProcessor(1024, 1, 1);
+        micNode.onaudioprocess = (e) => {
+          if (muted || !ws || ws.readyState !== 1) return;
+          const input = e.inputBuffer.getChannelData(0);
+          let sumSq = 0;
+          for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+          const rms = Math.sqrt(sumSq / input.length);
+          if (rms > 0.015) lastSpoke.set(selfUserId, performance.now());
+          if (rms < 0.005) return;
+          const pcm16 = downsampleTo16k(input, audioCtx.sampleRate);
+          if (pcm16.byteLength > 0 && pcm16.byteLength <= 4096) {
+            ws.send(pcm16.buffer);
+          }
+        };
+        src.connect(micNode);
+        micNode.connect(audioCtx.destination);
+      } catch (err) {
+        $("roomNote").textContent = "Microphone unavailable — listen-only mode.";
+      }
+    }
+
+    function stopBrowserAudio() {
+      if (micNode) { try { micNode.disconnect(); } catch {} micNode = null; }
+      if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+      if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
+      peerNextTime.clear();
+    }
+
+    function playIncomingBinary(arrayBuf) {
+      if (!audioCtx || arrayBuf.byteLength < 6) return;
+      const dv = new DataView(arrayBuf);
+      const uid = dv.getUint32(0, false);
+      if (uid === selfUserId) return;
+      lastSpoke.set(uid, performance.now());
+      const pcm16 = new Int16Array(arrayBuf, 4);
+      const buf = audioCtx.createBuffer(1, pcm16.length, TARGET_RATE);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < pcm16.length; i++) ch[i] = pcm16[i] / 32768;
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(audioCtx.destination);
+      const now = audioCtx.currentTime;
+      const startAt = Math.max(now + 0.03, peerNextTime.get(uid) || now + 0.03);
+      src.start(startAt);
+      peerNextTime.set(uid, startAt + buf.duration);
     }
 
     function enterRoom(code, uid, peerArr) {
@@ -196,6 +274,7 @@
       $("homeView").classList.add("hidden");
       $("roomView").classList.remove("hidden");
       renderPeers();
+      startBrowserAudio();
       clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (ws && ws.readyState === 1) {
@@ -207,6 +286,7 @@
 
     function leaveToHome(errMsg) {
       clearInterval(pingTimer);
+      stopBrowserAudio();
       if (ws) { try { ws.close(); } catch {} ws = null; }
       $("roomView").classList.add("hidden");
       $("homeView").classList.remove("hidden");
@@ -216,8 +296,13 @@
     function connect(initialMsg) {
       clearError();
       ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
       ws.onopen = () => ws.send(JSON.stringify(initialMsg));
       ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          playIncomingBinary(ev.data);
+          return;
+        }
         const msg = JSON.parse(ev.data);
         if (msg.type === "room_created" || msg.type === "room_joined") {
           enterRoom(msg.room_code, msg.user_id, msg.peers);

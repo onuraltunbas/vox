@@ -72,23 +72,43 @@ async fn handle_ws_client(
     let (mut ws_tx, mut ws_rx) = ws_stream.split();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
+    let (ws_audio_tx, mut ws_audio_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let writer_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            let Ok(json) = serde_json::to_string(&msg) else {
-                continue;
-            };
-            if ws_tx.send(Message::Text(json)).await.is_err() {
-                break;
+        loop {
+            tokio::select! {
+                Some(msg) = rx.recv() => {
+                    let Ok(json) = serde_json::to_string(&msg) else {
+                        continue;
+                    };
+                    if ws_tx.send(Message::Text(json)).await.is_err() {
+                        break;
+                    }
+                }
+                Some(bin) = ws_audio_rx.recv() => {
+                    if ws_tx.send(Message::Binary(bin)).await.is_err() {
+                        break;
+                    }
+                }
+                else => break,
             }
         }
     });
 
     let mut active_session: Option<u64> = None;
+    let audio_limiter = crate::limits::SessionPacketLimiter::new(Duration::from_secs(1), 80);
 
     loop {
         let incoming = tokio::time::timeout(WS_IDLE_TIMEOUT, ws_rx.next()).await;
         let text = match incoming {
             Ok(Some(Ok(Message::Text(t)))) => t,
+            Ok(Some(Ok(Message::Binary(bin)))) => {
+                if let Some(sid) = active_session {
+                    if bin.len() >= 2 && bin.len() <= 4096 && audio_limiter.allow(sid) {
+                        rooms.forward_ws_audio(sid, &bin).await;
+                    }
+                }
+                continue;
+            }
             Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
             Ok(Some(Ok(_))) => continue,
             Ok(Some(Err(_))) | Err(_) => break,
@@ -121,6 +141,7 @@ async fn handle_ws_client(
                 match rooms.create_room(display_name, password, tx.clone()).await {
                     Ok(res) => {
                         active_session = Some(res.session_id);
+                        rooms.set_ws_audio_tx(res.session_id, Some(ws_audio_tx.clone())).await;
                         let _ = tx.send(ServerMessage::RoomCreated {
                             room_code: res.room_code,
                             user_id: res.user_id,
@@ -161,6 +182,7 @@ async fn handle_ws_client(
                     Ok(res) => {
                         auth_guard.clear(ip);
                         active_session = Some(res.session_id);
+                        rooms.set_ws_audio_tx(res.session_id, Some(ws_audio_tx.clone())).await;
                         let _ = tx.send(ServerMessage::RoomJoined {
                             room_code: res.room_code,
                             user_id: res.user_id,
@@ -194,6 +216,7 @@ async fn handle_ws_client(
                 {
                     Ok(res) => {
                         active_session = Some(res.session_id);
+                        rooms.set_ws_audio_tx(res.session_id, Some(ws_audio_tx.clone())).await;
                         let _ = tx.send(ServerMessage::RoomJoined {
                             room_code: res.room_code,
                             user_id: res.user_id,

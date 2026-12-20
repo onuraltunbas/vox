@@ -13,6 +13,7 @@ use crate::security::{
 };
 
 pub type ControlTx = mpsc::UnboundedSender<ServerMessage>;
+pub type WsAudioTx = mpsc::UnboundedSender<Vec<u8>>;
 
 #[derive(Debug)]
 pub struct Member {
@@ -23,6 +24,8 @@ pub struct Member {
     pub muted: bool,
     pub udp_addr: Option<SocketAddr>,
     pub tx: Option<ControlTx>,
+    /// Optional binary audio sink for browser WebSocket participants.
+    pub ws_audio_tx: Option<WsAudioTx>,
 }
 
 impl Member {
@@ -183,6 +186,7 @@ impl State {
                         muted: m.muted,
                         udp_addr: None,
                         tx: None,
+                        ws_audio_tx: None,
                     },
                 );
             }
@@ -331,6 +335,7 @@ impl RoomManager {
                 muted: false,
                 udp_addr: None,
                 tx: Some(tx),
+                ws_audio_tx: None,
             };
 
             let mut members = HashMap::new();
@@ -402,6 +407,7 @@ impl RoomManager {
                 muted: false,
                 udp_addr: None,
                 tx: Some(tx),
+                ws_audio_tx: None,
             };
             let peer_info = member.peer_info();
             room.broadcast_except(user_id, ServerMessage::PeerJoined { peer: peer_info });
@@ -475,6 +481,42 @@ impl RoomManager {
         if let Some(room) = state.rooms.get_mut(&code) {
             if let Some(member) = room.members.get_mut(&user_id) {
                 member.tx = None;
+                member.ws_audio_tx = None;
+            }
+        }
+    }
+
+    /// Attaches a binary WebSocket audio channel for a browser participant.
+    pub async fn set_ws_audio_tx(&self, session_id: u64, ws_tx: Option<WsAudioTx>) {
+        let mut state = self.inner.write().await;
+        let Some((code, user_id)) = state.sessions.get(&session_id).cloned() else {
+            return;
+        };
+        if let Some(room) = state.rooms.get_mut(&code) {
+            if let Some(member) = room.members.get_mut(&user_id) {
+                member.ws_audio_tx = ws_tx;
+            }
+        }
+    }
+
+    /// Forwards a binary browser audio frame (prefixed with sender user_id BE u32)
+    /// to all other browser participants in the same room.
+    pub async fn forward_ws_audio(&self, session_id: u64, payload: &[u8]) {
+        let state = self.inner.read().await;
+        let Some((code, user_id)) = state.sessions.get(&session_id) else {
+            return;
+        };
+        let Some(room) = state.rooms.get(code) else {
+            return;
+        };
+        let mut frame = Vec::with_capacity(4 + payload.len());
+        frame.extend_from_slice(&user_id.to_be_bytes());
+        frame.extend_from_slice(payload);
+        for (uid, member) in &room.members {
+            if *uid != *user_id {
+                if let Some(ws_tx) = &member.ws_audio_tx {
+                    let _ = ws_tx.send(frame.clone());
+                }
             }
         }
     }
