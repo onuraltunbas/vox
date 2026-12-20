@@ -163,6 +163,8 @@ impl VoiceEngine {
         // Channel: UDP receiver -> decode/mix loop
         let (net_in_tx, net_in_rx): (Sender<(u32, u32, Vec<u8>)>, Receiver<(u32, u32, Vec<u8>)>) =
             bounded(128);
+        // Channel: ordered FIFO outbound UDP packets (avoids per-packet rt.spawn reordering)
+        let (net_out_tx, mut net_out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
 
         // --- Thread 0: Dedicated CPAL Audio Device Owner (keeps !Send streams off Tokio) ---
         let device_thread = {
@@ -215,14 +217,28 @@ impl VoiceEngine {
                 .context("spawn cpal device thread")?
         };
 
-        // --- Task 1: UDP KeepAlive & Receive ---
+        // --- Task 1: UDP KeepAlive, Ordered Send & Receive ---
         {
             let stop_ka = stop.clone();
             let stop_recv = stop.clone();
+            let stop_send = stop.clone();
             let socket_recv = socket.clone();
             let socket_ka = socket.clone();
+            let socket_send = socket.clone();
             let cipher_recv = cipher.clone();
             let cipher_ka = cipher.clone();
+
+            rt_handle.spawn(async move {
+                while !stop_send.load(Ordering::Relaxed) {
+                    match tokio::time::timeout(Duration::from_millis(250), net_out_rx.recv()).await {
+                        Ok(Some(pkt)) => {
+                            let _ = socket_send.send_to(&pkt, server_udp_addr).await;
+                        }
+                        Ok(None) => break,
+                        Err(_) => continue,
+                    }
+                }
+            });
 
             rt_handle.spawn(async move {
                 let mut ka_seq = 0u32;
@@ -264,13 +280,12 @@ impl VoiceEngine {
             });
         }
 
-        // --- Thread 2: Opus Encoder + UDP Send ---
+        // --- Thread 2: Opus Encoder + Ordered UDP Send ---
         {
             let stop = stop.clone();
             let shared = shared.clone();
-            let socket = socket.clone();
             let cipher = cipher.clone();
-            let rt = rt_handle.clone();
+            let net_out = net_out_tx.clone();
 
             std::thread::Builder::new()
                 .name("vox-encode".into())
@@ -325,10 +340,7 @@ impl VoiceEngine {
                                 seq = seq.wrapping_add(1);
                                 ts = ts.wrapping_add(FRAME_SIZE as u32);
                                 if let Ok(pkt) = cipher.encrypt_packet(&hdr, &out_buf[..n]) {
-                                    let s = socket.clone();
-                                    rt.spawn(async move {
-                                        let _ = s.send_to(&pkt, server_udp_addr).await;
-                                    });
+                                    let _ = net_out.try_send(pkt);
                                 }
                             }
                             Err(e) => debug!("Opus encode error: {e}"),
@@ -375,9 +387,10 @@ impl VoiceEngine {
                                     }
                                 }
                                 PopResult::Missing => {
+                                    // Try Opus PLC cleanly; in-band FEC stays enabled on encoder for future recovery.
                                     if peer
                                         .decoder
-                                        .decode_float(None::<&[u8]>, &mut peer.pcm[..], false)
+                                        .decode_float(None::<&[u8]>, &mut peer.pcm[..], true)
                                         .is_ok()
                                     {
                                         active_frames.push((uid, peer.pcm.clone()));
@@ -396,7 +409,10 @@ impl VoiceEngine {
                             .map(|(uid, buf)| (*uid, buf.as_slice()))
                             .collect();
                         mix_frames(&refs, &gains, &mutes, master, &mut mixed);
-                        let _ = play_tx.try_send(mixed.clone());
+                        // Prevent latency buildup if mixer drifts slightly ahead of audio output.
+                        if play_tx.len() <= 6 {
+                            let _ = play_tx.try_send(mixed.clone());
+                        }
 
                         let now = Instant::now();
                         if next_tick > now {
@@ -475,8 +491,25 @@ fn start_output_stream(device: &cpal::Device, rx: Receiver<Vec<f32>>) -> Result<
     let channels = config.channels as usize;
     let out_rate = config.sample_rate.0;
     let step = SAMPLE_RATE as f64 / out_rate as f64;
+    let is_native_48k = out_rate == SAMPLE_RATE;
     let mut current_frame = vec![0.0f32; FRAME_SIZE];
+    let mut next_frame: Option<Vec<f32>> = None;
     let mut pos = FRAME_SIZE as f64;
+
+    let sample_at = move |cur: &[f32], nxt: &Option<Vec<f32>>, p: f64| -> f32 {
+        let idx = p as usize;
+        if is_native_48k {
+            return cur.get(idx).copied().unwrap_or(0.0);
+        }
+        let frac = (p - idx as f64) as f32;
+        let s0 = cur.get(idx).copied().unwrap_or(0.0);
+        let s1 = if idx + 1 < cur.len() {
+            cur[idx + 1]
+        } else {
+            nxt.as_ref().and_then(|n| n.first().copied()).unwrap_or(s0)
+        };
+        s0 + (s1 - s0) * frac
+    };
 
     let err_fn = |err| warn!("Audio output error: {err}");
     let stream = match supported.sample_format() {
@@ -485,14 +518,20 @@ fn start_output_stream(device: &cpal::Device, rx: Receiver<Vec<f32>>) -> Result<
             move |data: &mut [f32], _| {
                 for frame_out in data.chunks_mut(channels) {
                     if pos >= current_frame.len() as f64 {
-                        match rx.try_recv() {
-                            Ok(f) => current_frame = f,
-                            Err(_) => current_frame.fill(0.0),
+                        current_frame = match next_frame.take().or_else(|| rx.try_recv().ok()) {
+                            Some(f) => f,
+                            None => vec![0.0f32; FRAME_SIZE],
+                        };
+                        if !is_native_48k {
+                            next_frame = rx.try_recv().ok();
                         }
-                        pos = 0.0;
+                        pos = if is_native_48k {
+                            0.0
+                        } else {
+                            pos - FRAME_SIZE as f64
+                        };
                     }
-                    let idx = pos as usize;
-                    let s = current_frame.get(idx).copied().unwrap_or(0.0);
+                    let s = sample_at(&current_frame, &next_frame, pos);
                     for sample in frame_out.iter_mut() {
                         *sample = s;
                     }
@@ -507,14 +546,20 @@ fn start_output_stream(device: &cpal::Device, rx: Receiver<Vec<f32>>) -> Result<
             move |data: &mut [i16], _| {
                 for frame_out in data.chunks_mut(channels) {
                     if pos >= current_frame.len() as f64 {
-                        match rx.try_recv() {
-                            Ok(f) => current_frame = f,
-                            Err(_) => current_frame.fill(0.0),
+                        current_frame = match next_frame.take().or_else(|| rx.try_recv().ok()) {
+                            Some(f) => f,
+                            None => vec![0.0f32; FRAME_SIZE],
+                        };
+                        if !is_native_48k {
+                            next_frame = rx.try_recv().ok();
                         }
-                        pos = 0.0;
+                        pos = if is_native_48k {
+                            0.0
+                        } else {
+                            pos - FRAME_SIZE as f64
+                        };
                     }
-                    let idx = pos as usize;
-                    let s = (current_frame.get(idx).copied().unwrap_or(0.0).clamp(-1.0, 1.0)
+                    let s = (sample_at(&current_frame, &next_frame, pos).clamp(-1.0, 1.0)
                         * i16::MAX as f32) as i16;
                     for sample in frame_out.iter_mut() {
                         *sample = s;
