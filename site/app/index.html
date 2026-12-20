@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VOX Web</title>
+  <style>
+    :root {
+      --bg: #111318;
+      --card: #1a1d24;
+      --border: #2a2f3a;
+      --text: #ebeef5;
+      --muted: #969ead;
+      --accent: #5ce098;
+      --accent-dark: #2ea066;
+      --danger: #b43e3e;
+      --warn-bg: #2f2814;
+      --warn-border: #806824;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .panel {
+      width: 100%;
+      max-width: 400px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 24px;
+    }
+    .notice {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: #f3dc98;
+      font-size: 0.82rem;
+      padding: 9px 12px;
+      border-radius: 6px;
+      margin-bottom: 18px;
+      line-height: 1.45;
+    }
+    .notice a { color: var(--accent); font-weight: 600; text-decoration: none; }
+    h1 { color: var(--accent); font-size: 1.9rem; letter-spacing: 0.06em; text-align: center; }
+    .sub { color: var(--muted); font-size: 0.88rem; text-align: center; margin-bottom: 18px; }
+    label { display: block; font-size: 0.86rem; color: var(--muted); margin: 10px 0 4px; }
+    input {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.95rem;
+    }
+    button {
+      width: 100%;
+      padding: 10px 14px;
+      margin-top: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #252a34;
+      color: var(--text);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary { background: var(--accent-dark); border-color: var(--accent-dark); color: #fff; }
+    button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+    button:hover { opacity: 0.9; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .row button { margin-top: 0; width: auto; white-space: nowrap; }
+    .sep { border-top: 1px solid var(--border); margin: 18px 0; }
+    .err { color: #f56e6e; font-size: 0.86rem; margin-top: 10px; }
+    .peer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 9px 12px;
+      margin-bottom: 6px;
+      font-size: 0.92rem;
+    }
+    .dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      margin-right: 8px;
+      background: #5a6270;
+    }
+    .dot.muted { background: #c84b4b; }
+    .hidden { display: none; }
+    .room-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .code { font-weight: 700; font-size: 1.15rem; letter-spacing: 0.08em; }
+    .meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between; }
+    .back { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: var(--muted); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="notice">
+      Browser mode is for quick access. For the lowest latency and most stable audio,
+      <a href="/">download the desktop app (Windows / Linux)</a>.
+    </div>
+
+    <div id="homeView">
+      <h1>VOX</h1>
+      <p class="sub">5-person voice rooms (Web)</p>
+      <label for="nameInput">Display name</label>
+      <input id="nameInput" maxlength="24" placeholder="Alex" value="Guest">
+      <label for="pwInput">Room password (optional)</label>
+      <input id="pwInput" type="password" placeholder="Leave blank for open room">
+      <button class="primary" id="createBtn">CREATE ROOM</button>
+
+      <div class="sep"></div>
+      <label for="codeInput">Join with room code</label>
+      <div class="row">
+        <input id="codeInput" maxlength="6" placeholder="A7K92P" style="text-transform:uppercase;">
+        <button id="joinBtn">JOIN</button>
+      </div>
+      <div id="errorText" class="err hidden"></div>
+    </div>
+
+    <div id="roomView" class="hidden">
+      <div class="room-top">
+        <span style="color:var(--accent);font-weight:700;font-size:1.2rem;">VOX</span>
+        <div class="row">
+          <span class="code" id="roomCodeLabel"></span>
+          <button id="copyBtn" style="padding:5px 10px;font-size:0.8rem;">Copy</button>
+        </div>
+      </div>
+      <div class="meta">
+        <span id="peerCountLabel">Participants (0/5)</span>
+        <span id="pingLabel"></span>
+      </div>
+      <div id="peerList"></div>
+      <div class="row" style="margin-top:14px;">
+        <button id="muteBtn" class="primary" style="flex:1;">MIC ON</button>
+        <button id="leaveBtn" style="flex:1;">LEAVE ROOM</button>
+      </div>
+      <div id="roomNote" class="meta" style="margin-top:10px;margin-bottom:0;">
+        Room sync is live. Full low-latency Opus/UDP voice requires the desktop app.
+      </div>
+    </div>
+
+    <a class="back" href="/">Back to downloads & release notes</a>
+  </div>
+
+  <script>
+    const wsUrl = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+    let ws = null;
+    let selfUserId = null;
+    let roomCode = "";
+    let peers = [];
+    let muted = false;
+    let pingTimer = null;
+    let lastPingSent = 0;
+
+    const $ = (id) => document.getElementById(id);
+    const showError = (msg) => {
+      $("errorText").textContent = msg;
+      $("errorText").classList.remove("hidden");
+    };
+    const clearError = () => $("errorText").classList.add("hidden");
+
+    function renderPeers() {
+      $("peerCountLabel").textContent = `Participants (${peers.length}/5)`;
+      $("peerList").innerHTML = peers.map(p => {
+        const star = p.is_owner ? " ★" : "";
+        const you = p.user_id === selfUserId ? " (You)" : "";
+        const dotCls = p.muted ? "dot muted" : "dot";
+        return `<div class="peer"><span><span class="${dotCls}"></span>${escapeHtml(p.display_name)}${star}${you}</span><span style="color:var(--muted);font-size:0.8rem;">${p.muted ? "Muted" : "Active"}</span></div>`;
+      }).join("");
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function enterRoom(code, uid, peerArr) {
+      roomCode = code;
+      selfUserId = uid;
+      peers = peerArr;
+      muted = false;
+      $("roomCodeLabel").textContent = code;
+      $("muteBtn").textContent = "MIC ON";
+      $("muteBtn").className = "primary";
+      $("homeView").classList.add("hidden");
+      $("roomView").classList.remove("hidden");
+      renderPeers();
+      clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (ws && ws.readyState === 1) {
+          lastPingSent = performance.now();
+          ws.send(JSON.stringify({ type: "ping" }));
+        }
+      }, 5000);
+    }
+
+    function leaveToHome(errMsg) {
+      clearInterval(pingTimer);
+      if (ws) { try { ws.close(); } catch {} ws = null; }
+      $("roomView").classList.add("hidden");
+      $("homeView").classList.remove("hidden");
+      if (errMsg) showError(errMsg);
+    }
+
+    function connect(initialMsg) {
+      clearError();
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => ws.send(JSON.stringify(initialMsg));
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "room_created" || msg.type === "room_joined") {
+          enterRoom(msg.room_code, msg.user_id, msg.peers);
+        } else if (msg.type === "peer_joined") {
+          if (!peers.some(p => p.user_id === msg.peer.user_id)) peers.push(msg.peer);
+          renderPeers();
+        } else if (msg.type === "peer_left") {
+          peers = peers.filter(p => p.user_id !== msg.user_id);
+          renderPeers();
+        } else if (msg.type === "peer_muted") {
+          const p = peers.find(x => x.user_id === msg.user_id);
+          if (p) p.muted = msg.muted;
+          renderPeers();
+        } else if (msg.type === "pong" && lastPingSent) {
+          $("pingLabel").textContent = `${Math.round(performance.now() - lastPingSent)} ms`;
+        } else if (msg.type === "room_closed") {
+          leaveToHome(msg.reason || "Room closed.");
+        } else if (msg.type === "error") {
+          leaveToHome(msg.message || "Error connecting to room.");
+        }
+      };
+      ws.onerror = () => leaveToHome("Could not connect to server. Please try again.");
+      ws.onclose = () => {
+        if (!$("roomView").classList.contains("hidden")) leaveToHome("Disconnected.");
+      };
+    }
+
+    $("createBtn").onclick = () => {
+      const name = $("nameInput").value.trim() || "Guest";
+      const pw = $("pwInput").value.trim() || null;
+      connect({ type: "create_room", display_name: name, password: pw });
+    };
+    $("joinBtn").onclick = () => {
+      const code = $("codeInput").value.trim().toUpperCase();
+      if (code.length !== 6) return showError("Enter a valid 6-character room code.");
+      const name = $("nameInput").value.trim() || "Guest";
+      const pw = $("pwInput").value.trim() || null;
+      connect({ type: "join_room", room_code: code, display_name: name, password: pw });
+    };
+    $("copyBtn").onclick = () => {
+      navigator.clipboard?.writeText(roomCode);
+      $("copyBtn").textContent = "Copied!";
+      setTimeout(() => $("copyBtn").textContent = "Copy", 1200);
+    };
+    $("muteBtn").onclick = () => {
+      muted = !muted;
+      $("muteBtn").textContent = muted ? "MIC MUTED" : "MIC ON";
+      $("muteBtn").className = muted ? "danger" : "primary";
+      const self = peers.find(p => p.user_id === selfUserId);
+      if (self) self.muted = muted;
+      renderPeers();
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "set_muted", muted }));
+    };
+    $("leaveBtn").onclick = () => {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "leave_room" }));
+      leaveToHome();
+    };
+  </script>
+</body>
+</html>
