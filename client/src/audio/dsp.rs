@@ -28,8 +28,8 @@ impl VoiceProcessor {
     }
 
     /// Processes a 960-sample (20 ms @ 48 kHz) mono frame in-place.
-    /// Returns `(should_send, is_speaking, rms)`.
-    pub fn process(&mut self, frame: &mut [f32], ai_denoise_enabled: bool) -> (bool, bool, f32) {
+    /// Returns `(should_send, is_speaking, rms, vad_prob)`.
+    pub fn process(&mut self, frame: &mut [f32], ai_denoise_enabled: bool) -> (bool, bool, f32, f32) {
         // 1. Gentle ~80 Hz high-pass filter: y[n] = a * (y[n-1] + x[n] - x[n-1])
         const A: f32 = 0.9896;
         let mut px = self.hp_prev_x;
@@ -78,7 +78,7 @@ impl VoiceProcessor {
 
         let is_speaking = rms > 0.015 || (ai_denoise_enabled && vad_prob > 0.55);
         let should_send = self.hangover_frames > 0 || rms > 0.0035;
-        (should_send, is_speaking, rms)
+        (should_send, is_speaking, rms, vad_prob)
     }
 }
 
@@ -90,7 +90,7 @@ mod tests {
     fn voice_processor_handles_20ms_frame() {
         let mut vp = VoiceProcessor::new();
         let mut silence = vec![0.0f32; 960];
-        let (send, speaking, rms) = vp.process(&mut silence, true);
+        let (send, speaking, rms, _vad) = vp.process(&mut silence, true);
         assert!(!send);
         assert!(!speaking);
         assert!(rms < 0.001);

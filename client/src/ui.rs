@@ -5,6 +5,7 @@ use eframe::egui;
 use vox_shared::{PeerInfo, MAX_ROOM_USERS};
 
 use crate::audio::engine::{list_audio_devices, AudioSharedState};
+use crate::debug_ui::{show_debug_window, wrench_button, DebugTelemetry};
 use crate::network::{ActiveConnection, UiEvent};
 use crate::settings::{resolve_server_addr, AppSettings};
 use crate::update::{open_in_browser, spawn_update_check, UpdateInfo, CURRENT_VERSION};
@@ -37,6 +38,7 @@ pub struct VoxApp {
     input_devices: Vec<String>,
     output_devices: Vec<String>,
     ping_ms: Option<u32>,
+    debug: DebugTelemetry,
 }
 
 impl VoxApp {
@@ -66,6 +68,7 @@ impl VoxApp {
             input_devices,
             output_devices,
             ping_ms: None,
+            debug: DebugTelemetry::default(),
         }
     }
 
@@ -96,6 +99,9 @@ impl VoxApp {
                     self.status_error = None;
                     self.self_muted = false;
                     self.audio.self_muted.store(false, Ordering::Relaxed);
+                    self.audio.reset_stream_counters();
+                    self.debug.last_event = format!("Odaya girildi ({room_code})");
+                    self.debug.last_error = None;
                     self.screen = Screen::InRoom {
                         room_code,
                         self_user_id,
@@ -106,11 +112,14 @@ impl VoxApp {
                     };
                 }
                 UiEvent::Reconnecting => {
+                    self.debug.reconnect_count += 1;
+                    self.debug.last_event = "Yeniden bağlanılıyor".to_string();
                     if let Screen::InRoom { reconnecting, .. } = &mut self.screen {
                         *reconnecting = true;
                     }
                 }
                 UiEvent::Reconnected { peers: new_peers } => {
+                    self.debug.last_event = "Yeniden bağlandı".to_string();
                     for p in &new_peers {
                         self.apply_saved_volume(p);
                     }
@@ -146,18 +155,25 @@ impl VoxApp {
                 }
                 UiEvent::PingUpdated(ms) => {
                     self.ping_ms = Some(ms);
+                    self.debug.record_ping(ms);
                 }
                 UiEvent::RoomClosed(reason) => {
+                    self.debug.last_event = "Oda kapandı".to_string();
+                    self.debug.last_error = Some(reason.clone());
                     self.conn = None;
                     self.screen = Screen::Home;
                     self.status_error = Some(reason);
                 }
                 UiEvent::Disconnected(reason) => {
+                    self.debug.last_event = "Bağlantı kesildi".to_string();
+                    self.debug.last_error = Some(reason.clone());
                     self.conn = None;
                     self.screen = Screen::Home;
                     self.status_error = Some(reason);
                 }
                 UiEvent::Error(msg) => {
+                    self.debug.last_event = "Hata".to_string();
+                    self.debug.last_error = Some(msg.clone());
                     self.conn = None;
                     self.screen = Screen::Home;
                     self.status_error = Some(msg);
@@ -180,6 +196,46 @@ impl eframe::App for VoxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events();
         ctx.request_repaint_after(Duration::from_millis(60));
+
+        let (dbg_room, dbg_peers) = match &self.screen {
+            Screen::InRoom {
+                room_code, peers, ..
+            } => (Some(room_code.clone()), peers.len()),
+            _ => (None, 0),
+        };
+
+        egui::TopBottomPanel::bottom("vox_footer")
+            .frame(
+                egui::Frame::default()
+                    .fill(egui::Color32::from_rgb(17, 19, 24))
+                    .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
+            )
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if wrench_button(ui, self.debug.open).clicked() {
+                        self.debug.open = !self.debug.open;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("v{CURRENT_VERSION}"))
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(110, 118, 132)),
+                        );
+                    });
+                });
+            });
+
+        if self.debug.open {
+            show_debug_window(
+                ctx,
+                &mut self.debug,
+                &self.audio,
+                dbg_room.as_deref(),
+                dbg_peers,
+                self.settings.push_to_talk,
+            );
+        }
 
         let panel_frame = egui::Frame::default()
             .fill(egui::Color32::from_rgb(17, 19, 24))

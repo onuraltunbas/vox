@@ -1,4 +1,5 @@
 mod audio;
+mod debug_ui;
 mod network;
 mod settings;
 mod ui;

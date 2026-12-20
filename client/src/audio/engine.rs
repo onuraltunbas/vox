@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
@@ -46,7 +46,30 @@ pub struct AudioSharedState {
     pub ai_denoise: AtomicBool,
     pub echo_suppression: AtomicBool,
     pub remote_speaking: AtomicBool,
-    pub self_level_bits: std::sync::atomic::AtomicU32,
+    pub self_level_bits: AtomicU32,
+    pub last_rms_bits: AtomicU32,
+    pub vad_prob_bits: AtomicU32,
+    pub gate_open: AtomicBool,
+    // Network & audio telemetry counters (displayed in Debug window; never contains server IP)
+    pub tx_packets: AtomicU64,
+    pub tx_bytes: AtomicU64,
+    pub tx_dropped: AtomicU64,
+    pub rx_packets: AtomicU64,
+    pub rx_bytes: AtomicU64,
+    pub rx_decrypt_errors: AtomicU64,
+    pub rx_plc_frames: AtomicU64,
+    pub play_underruns: AtomicU64,
+    pub play_overruns: AtomicU64,
+    pub last_opus_bytes: AtomicU32,
+    pub active_mix_peers: AtomicU32,
+    pub input_rate_hz: AtomicU32,
+    pub input_channels: AtomicU32,
+    pub output_rate_hz: AtomicU32,
+    pub output_channels: AtomicU32,
+    pub input_format: Mutex<String>,
+    pub output_format: Mutex<String>,
+    pub active_in_name: Mutex<String>,
+    pub active_out_name: Mutex<String>,
     pub input_device: Mutex<Option<String>>,
     pub output_device: Mutex<Option<String>>,
     pub peer_gains: Mutex<HashMap<u32, f32>>,
@@ -63,7 +86,29 @@ impl AudioSharedState {
             ai_denoise: AtomicBool::new(true),
             echo_suppression: AtomicBool::new(true),
             remote_speaking: AtomicBool::new(false),
-            self_level_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()),
+            self_level_bits: AtomicU32::new(0.0f32.to_bits()),
+            last_rms_bits: AtomicU32::new(0.0f32.to_bits()),
+            vad_prob_bits: AtomicU32::new(0.0f32.to_bits()),
+            gate_open: AtomicBool::new(false),
+            tx_packets: AtomicU64::new(0),
+            tx_bytes: AtomicU64::new(0),
+            tx_dropped: AtomicU64::new(0),
+            rx_packets: AtomicU64::new(0),
+            rx_bytes: AtomicU64::new(0),
+            rx_decrypt_errors: AtomicU64::new(0),
+            rx_plc_frames: AtomicU64::new(0),
+            play_underruns: AtomicU64::new(0),
+            play_overruns: AtomicU64::new(0),
+            last_opus_bytes: AtomicU32::new(0),
+            active_mix_peers: AtomicU32::new(0),
+            input_rate_hz: AtomicU32::new(0),
+            input_channels: AtomicU32::new(0),
+            output_rate_hz: AtomicU32::new(0),
+            output_channels: AtomicU32::new(0),
+            input_format: Mutex::new("-".to_string()),
+            output_format: Mutex::new("-".to_string()),
+            active_in_name: Mutex::new("-".to_string()),
+            active_out_name: Mutex::new("-".to_string()),
             input_device: Mutex::new(None),
             output_device: Mutex::new(None),
             peer_gains: Mutex::new(HashMap::new()),
@@ -79,6 +124,28 @@ impl AudioSharedState {
 
     pub fn self_level(&self) -> f32 {
         f32::from_bits(self.self_level_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn last_rms(&self) -> f32 {
+        f32::from_bits(self.last_rms_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn vad_prob(&self) -> f32 {
+        f32::from_bits(self.vad_prob_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn reset_stream_counters(&self) {
+        self.tx_packets.store(0, Ordering::Relaxed);
+        self.tx_bytes.store(0, Ordering::Relaxed);
+        self.tx_dropped.store(0, Ordering::Relaxed);
+        self.rx_packets.store(0, Ordering::Relaxed);
+        self.rx_bytes.store(0, Ordering::Relaxed);
+        self.rx_decrypt_errors.store(0, Ordering::Relaxed);
+        self.rx_plc_frames.store(0, Ordering::Relaxed);
+        self.play_underruns.store(0, Ordering::Relaxed);
+        self.play_overruns.store(0, Ordering::Relaxed);
+        self.last_opus_bytes.store(0, Ordering::Relaxed);
+        self.active_mix_peers.store(0, Ordering::Relaxed);
     }
 
     pub fn set_devices(&self, input: Option<String>, output: Option<String>) {
@@ -212,6 +279,7 @@ impl VoiceEngine {
         // --- Thread 0: Dedicated CPAL Audio Device Owner (keeps !Send streams off Tokio) ---
         let device_thread = {
             let stop = stop.clone();
+            let shared_dev = shared.clone();
             let preferred_in = shared.input_device.lock().ok().and_then(|g| g.clone());
             let preferred_out = shared.output_device.lock().ok().and_then(|g| g.clone());
             std::thread::Builder::new()
@@ -229,16 +297,30 @@ impl VoiceEngine {
                         .or_else(|| host.default_input_device());
 
                     let input_stream = match selected_in {
-                        Some(device) => match start_input_stream(&device, cap_tx) {
-                            Ok(stream) => {
-                                let _ = stream.play();
-                                Some(stream)
+                        Some(device) => {
+                            if let Ok(name) = device.name() {
+                                if let Ok(mut g) = shared_dev.active_in_name.lock() {
+                                    *g = name;
+                                }
                             }
-                            Err(e) => {
-                                warn!("Could not start microphone stream: {e}");
-                                None
+                            if let Ok(cfg) = device.default_input_config() {
+                                shared_dev.input_rate_hz.store(cfg.sample_rate().0, Ordering::Relaxed);
+                                shared_dev.input_channels.store(cfg.channels() as u32, Ordering::Relaxed);
+                                if let Ok(mut g) = shared_dev.input_format.lock() {
+                                    *g = format!("{:?}", cfg.sample_format());
+                                }
                             }
-                        },
+                            match start_input_stream(&device, cap_tx) {
+                                Ok(stream) => {
+                                    let _ = stream.play();
+                                    Some(stream)
+                                }
+                                Err(e) => {
+                                    warn!("Could not start microphone stream: {e}");
+                                    None
+                                }
+                            }
+                        }
                         None => {
                             warn!("No default input device found; running in listen-only mode.");
                             None
@@ -255,16 +337,30 @@ impl VoiceEngine {
                         .or_else(|| host.default_output_device());
 
                     let output_stream = match selected_out {
-                        Some(device) => match start_output_stream(&device, play_rx) {
-                            Ok(stream) => {
-                                let _ = stream.play();
-                                Some(stream)
+                        Some(device) => {
+                            if let Ok(name) = device.name() {
+                                if let Ok(mut g) = shared_dev.active_out_name.lock() {
+                                    *g = name;
+                                }
                             }
-                            Err(e) => {
-                                warn!("Could not start speaker stream: {e}");
-                                None
+                            if let Ok(cfg) = device.default_output_config() {
+                                shared_dev.output_rate_hz.store(cfg.sample_rate().0, Ordering::Relaxed);
+                                shared_dev.output_channels.store(cfg.channels() as u32, Ordering::Relaxed);
+                                if let Ok(mut g) = shared_dev.output_format.lock() {
+                                    *g = format!("{:?}", cfg.sample_format());
+                                }
                             }
-                        },
+                            match start_output_stream(&device, play_rx, shared_dev.clone()) {
+                                Ok(stream) => {
+                                    let _ = stream.play();
+                                    Some(stream)
+                                }
+                                Err(e) => {
+                                    warn!("Could not start speaker stream: {e}");
+                                    None
+                                }
+                            }
+                        }
                         None => {
                             warn!("No default output device found; running headless.");
                             None
@@ -323,6 +419,7 @@ impl VoiceEngine {
                 }
             });
 
+            let shared_recv = shared.clone();
             rt_handle.spawn(async move {
                 let mut buf = vec![0u8; MAX_UDP_PACKET_BYTES];
                 while !stop_recv.load(Ordering::Relaxed) {
@@ -334,9 +431,16 @@ impl VoiceEngine {
                     let Ok(Ok((len, _))) = recv else {
                         continue;
                     };
-                    if let Ok((hdr, payload)) = cipher_recv.decrypt_packet(&buf[..len]) {
-                        if hdr.packet_type == VoicePacketType::Audio && hdr.user_id != user_id {
-                            let _ = net_in_tx.try_send((hdr.user_id, hdr.sequence, payload));
+                    match cipher_recv.decrypt_packet(&buf[..len]) {
+                        Ok((hdr, payload)) => {
+                            if hdr.packet_type == VoicePacketType::Audio && hdr.user_id != user_id {
+                                shared_recv.rx_packets.fetch_add(1, Ordering::Relaxed);
+                                shared_recv.rx_bytes.fetch_add(len as u64, Ordering::Relaxed);
+                                let _ = net_in_tx.try_send((hdr.user_id, hdr.sequence, payload));
+                            }
+                        }
+                        Err(_) => {
+                            shared_recv.rx_decrypt_errors.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                 }
@@ -381,10 +485,16 @@ impl VoiceEngine {
                         };
                         if shared.self_muted.load(Ordering::Relaxed) {
                             shared.set_self_level(0.0);
+                            shared.last_rms_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+                            shared.vad_prob_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+                            shared.gate_open.store(false, Ordering::Relaxed);
                             continue;
                         }
                         let ai_on = shared.ai_denoise.load(Ordering::Relaxed);
-                        let (should_send, speaking, rms) = processor.process(&mut frame, ai_on);
+                        let (should_send, speaking, rms, vad) = processor.process(&mut frame, ai_on);
+                        shared.last_rms_bits.store(rms.to_bits(), Ordering::Relaxed);
+                        shared.vad_prob_bits.store(vad.to_bits(), Ordering::Relaxed);
+                        shared.gate_open.store(should_send, Ordering::Relaxed);
                         shared.set_self_level((rms * 4.5).clamp(0.0, 1.0));
                         if speaking {
                             shared.mark_speaking(user_id);
@@ -404,6 +514,7 @@ impl VoiceEngine {
                         }
                         match encoder.encode_float(&frame, &mut out_buf) {
                             Ok(n) => {
+                                shared.last_opus_bytes.store(n as u32, Ordering::Relaxed);
                                 let hdr = VoiceHeader {
                                     packet_type: VoicePacketType::Audio,
                                     flags: if speaking { FLAG_SPEAKING } else { 0 },
@@ -415,7 +526,13 @@ impl VoiceEngine {
                                 seq = seq.wrapping_add(1);
                                 ts = ts.wrapping_add(FRAME_SIZE as u32);
                                 if let Ok(pkt) = cipher.encrypt_packet(&hdr, &out_buf[..n]) {
-                                    let _ = net_out.try_send(pkt);
+                                    let pkt_len = pkt.len() as u64;
+                                    if net_out.try_send(pkt).is_ok() {
+                                        shared.tx_packets.fetch_add(1, Ordering::Relaxed);
+                                        shared.tx_bytes.fetch_add(pkt_len, Ordering::Relaxed);
+                                    } else {
+                                        shared.tx_dropped.fetch_add(1, Ordering::Relaxed);
+                                    }
                                 }
                             }
                             Err(e) => debug!("Opus encode error: {e}"),
@@ -462,6 +579,7 @@ impl VoiceEngine {
                                     }
                                 }
                                 PopResult::Missing => {
+                                    shared.rx_plc_frames.fetch_add(1, Ordering::Relaxed);
                                     // Try Opus PLC cleanly; in-band FEC stays enabled on encoder for future recovery.
                                     if peer
                                         .decoder
@@ -483,6 +601,9 @@ impl VoiceEngine {
                             .iter()
                             .map(|(uid, buf)| (*uid, buf.as_slice()))
                             .collect();
+                        shared
+                            .active_mix_peers
+                            .store(active_frames.len() as u32, Ordering::Relaxed);
                         mix_frames(&refs, &gains, &mutes, master, &mut mixed);
                         shared
                             .remote_speaking
@@ -490,6 +611,8 @@ impl VoiceEngine {
                         // Prevent latency buildup if mixer drifts slightly ahead of audio output.
                         if play_tx.len() <= 6 {
                             let _ = play_tx.try_send(mixed.clone());
+                        } else {
+                            shared.play_overruns.fetch_add(1, Ordering::Relaxed);
                         }
 
                         let now = Instant::now();
@@ -563,7 +686,11 @@ fn start_input_stream(device: &cpal::Device, tx: Sender<Vec<f32>>) -> Result<Str
     Ok(stream)
 }
 
-fn start_output_stream(device: &cpal::Device, rx: Receiver<Vec<f32>>) -> Result<Stream> {
+fn start_output_stream(
+    device: &cpal::Device,
+    rx: Receiver<Vec<f32>>,
+    shared: Arc<AudioSharedState>,
+) -> Result<Stream> {
     let supported = device.default_output_config()?;
     let config: StreamConfig = supported.clone().into();
     let channels = config.channels as usize;
@@ -589,6 +716,7 @@ fn start_output_stream(device: &cpal::Device, rx: Receiver<Vec<f32>>) -> Result<
         s0 + (s1 - s0) * frac
     };
 
+    let shared_f32 = shared.clone();
     let err_fn = |err| warn!("Audio output error: {err}");
     let stream = match supported.sample_format() {
         SampleFormat::F32 => device.build_output_stream(
@@ -598,7 +726,10 @@ fn start_output_stream(device: &cpal::Device, rx: Receiver<Vec<f32>>) -> Result<
                     if pos >= current_frame.len() as f64 {
                         current_frame = match next_frame.take().or_else(|| rx.try_recv().ok()) {
                             Some(f) => f,
-                            None => vec![0.0f32; FRAME_SIZE],
+                            None => {
+                                shared_f32.play_underruns.fetch_add(1, Ordering::Relaxed);
+                                vec![0.0f32; FRAME_SIZE]
+                            }
                         };
                         if !is_native_48k {
                             next_frame = rx.try_recv().ok();
@@ -626,7 +757,10 @@ fn start_output_stream(device: &cpal::Device, rx: Receiver<Vec<f32>>) -> Result<
                     if pos >= current_frame.len() as f64 {
                         current_frame = match next_frame.take().or_else(|| rx.try_recv().ok()) {
                             Some(f) => f,
-                            None => vec![0.0f32; FRAME_SIZE],
+                            None => {
+                                shared.play_underruns.fetch_add(1, Ordering::Relaxed);
+                                vec![0.0f32; FRAME_SIZE]
+                            }
                         };
                         if !is_native_48k {
                             next_frame = rx.try_recv().ok();
