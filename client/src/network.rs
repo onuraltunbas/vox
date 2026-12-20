@@ -121,7 +121,7 @@ impl ActiveConnection {
                                 continue 'outer;
                             }
                             let _ = event_tx.send(UiEvent::Error(
-                                "Sunucuya bağlanılamadı. İnternet bağlantını kontrol et.".into(),
+                                "Could not connect to server. Check your internet connection.".into(),
                             ));
                             return;
                         }
@@ -133,7 +133,7 @@ impl ActiveConnection {
                             continue 'outer;
                         }
                         let _ = event_tx.send(UiEvent::Error(
-                            "Sunucuya bağlanılamadı. İnternet bağlantını kontrol et.".into(),
+                            "Could not connect to server. Check your internet connection.".into(),
                         ));
                         return;
                     }
@@ -148,7 +148,7 @@ impl ActiveConnection {
                             continue 'outer;
                         }
                         let _ = event_tx.send(UiEvent::Error(
-                            "Sunucuya bağlanılamadı. Lütfen biraz sonra tekrar dene.".into(),
+                            "Could not connect to server. Please try again shortly.".into(),
                         ));
                         return;
                     }
@@ -164,7 +164,7 @@ impl ActiveConnection {
                         tokio::time::sleep(Duration::from_secs(2)).await;
                         continue 'outer;
                     }
-                    let _ = event_tx.send(UiEvent::Error("İstek gönderilemedi.".into()));
+                    let _ = event_tx.send(UiEvent::Error("Could not send request.".into()));
                     return;
                 }
 
@@ -223,7 +223,7 @@ impl ActiveConnection {
                                                 ) {
                                                     Ok(engine) => _voice_guard = Some(engine),
                                                     Err(e) => {
-                                                        let _ = event_tx.send(UiEvent::Error(format!("Ses motoru hatası: {e}")));
+                                                        let _ = event_tx.send(UiEvent::Error(format!("Audio engine error: {e}")));
                                                     }
                                                 }
                                             }
@@ -297,7 +297,7 @@ impl ActiveConnection {
                         }
                     }
                     let _ = event_tx.send(UiEvent::Disconnected(
-                        "Sunucu bağlantısı kesildi.".into(),
+                        "Disconnected from server.".into(),
                     ));
                     break 'outer;
                 }

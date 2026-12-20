@@ -31,7 +31,7 @@ impl Default for DebugTelemetry {
             started_at: Instant::now(),
             ping_history: VecDeque::with_capacity(40),
             reconnect_count: 0,
-            last_event: "Hazır".to_string(),
+            last_event: "Ready".to_string(),
             last_error: None,
             last_bw_sample: Instant::now(),
             prev_tx_bytes: 0,
@@ -100,20 +100,20 @@ impl DebugTelemetry {
         let out_rate = audio.output_rate_hz.load(Ordering::Relaxed);
 
         format!(
-            "VOX Debug Raporu\n\
-             Sürüm: v{CURRENT_VERSION} ({}/{})\n\
-             Çalışma süresi: {} sn\n\
-             Oda: {} ({}/{MAX_ROOM_USERS}) | Yeniden bağlanma: {}\n\
-             Ping (ms): son={:?} min={:?} ort={:?} max={:?}\n\
-             TX: {} pkt | {} B | {:.1} kbps | düşen={}\n\
-             RX: {} pkt | {} B | {:.1} kbps | şifre_hata={}\n\
-             PLC: {} | underrun={} | overrun={} | aktif_mix={}\n\
-             Giriş: {} ({} Hz, {} ch, {})\n\
-             Çıkış: {} ({} Hz, {} ch, {}, fast48k={})\n\
-             Opus: {} Hz mono | {} ms ({} örnek) | {} bps | son_frame={} B\n\
-             DSP: RMS={:.4} ({:.1} dBFS) | VAD={:.2} | gate={} | AI={} | yankı={} | PTT={}\n\
-             Son olay: {}\n\
-             Son hata: {}",
+            "VOX Debug Report\n\
+             Version: v{CURRENT_VERSION} ({}/{})\n\
+             Uptime: {} s\n\
+             Room: {} ({}/{MAX_ROOM_USERS}) | Reconnects: {}\n\
+             Ping (ms): last={:?} min={:?} avg={:?} max={:?}\n\
+             TX: {} pkt | {} B | {:.1} kbps | dropped={}\n\
+             RX: {} pkt | {} B | {:.1} kbps | decrypt_err={}\n\
+             PLC: {} | underrun={} | overrun={} | active_mix={}\n\
+             Input: {} ({} Hz, {} ch, {})\n\
+             Output: {} ({} Hz, {} ch, {}, fast48k={})\n\
+             Opus: {} Hz mono | {} ms ({} samples) | {} bps | last_frame={} B\n\
+             DSP: RMS={:.4} ({:.1} dBFS) | VAD={:.2} | gate={} | AI={} | echo={} | PTT={}\n\
+             Last event: {}\n\
+             Last error: {}",
             std::env::consts::OS,
             std::env::consts::ARCH,
             self.started_at.elapsed().as_secs(),
@@ -198,7 +198,7 @@ pub fn wrench_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
     p.circle_filled(c + egui::vec2(6.5, -6.5), 2.1, bg);
     p.circle_filled(c + egui::vec2(-6.2, 6.2), 1.6, fg);
 
-    response.on_hover_text("Teknik Bilgiler (Debug)")
+    response.on_hover_text("Technical Info (Debug)")
 }
 
 pub fn show_debug_window(
@@ -212,18 +212,18 @@ pub fn show_debug_window(
     telemetry.update_bandwidth(audio);
     let mut open = telemetry.open;
 
-    egui::Window::new("Teknik Bilgiler (Debug)")
+    egui::Window::new("Technical Info (Debug)")
         .open(&mut open)
         .default_size([400.0, 470.0])
         .resizable(true)
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.small_button("Raporu Kopyala").clicked() {
+                    if ui.small_button("Copy Report").clicked() {
                         let report = telemetry.format_report(audio, room_code, peer_count, ptt);
                         ui.output_mut(|o| o.copied_text = report);
                     }
-                    if ui.small_button("Sayaçları Sıfırla").clicked() {
+                    if ui.small_button("Reset Counters").clicked() {
                         audio.reset_stream_counters();
                         telemetry.ping_history.clear();
                         telemetry.prev_tx_bytes = 0;
@@ -232,25 +232,25 @@ pub fn show_debug_window(
                 });
                 ui.separator();
 
-                ui.strong("Genel");
-                kv(ui, "Sürüm", &format!("v{CURRENT_VERSION}"));
+                ui.strong("General");
+                kv(ui, "Version", &format!("v{CURRENT_VERSION}"));
                 kv(ui, "Platform", &format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH));
-                kv(ui, "Çalışma süresi", &format!("{} sn", telemetry.started_at.elapsed().as_secs()));
-                kv(ui, "Oda", &format!("{} ({}/{MAX_ROOM_USERS})", room_code.unwrap_or("-"), peer_count));
-                kv(ui, "Yeniden bağlanma", &telemetry.reconnect_count.to_string());
-                kv(ui, "Son olay", &telemetry.last_event);
+                kv(ui, "Uptime", &format!("{} s", telemetry.started_at.elapsed().as_secs()));
+                kv(ui, "Room", &format!("{} ({}/{MAX_ROOM_USERS})", room_code.unwrap_or("-"), peer_count));
+                kv(ui, "Reconnects", &telemetry.reconnect_count.to_string());
+                kv(ui, "Last event", &telemetry.last_event);
                 if let Some(err) = &telemetry.last_error {
-                    ui.colored_label(egui::Color32::from_rgb(245, 110, 110), format!("Son hata: {err}"));
+                    ui.colored_label(egui::Color32::from_rgb(245, 110, 110), format!("Last error: {err}"));
                 }
 
                 ui.add_space(8.0);
-                ui.strong("Ağ & Gecikme");
+                ui.strong("Network & Latency");
                 let (p_last, p_min, p_avg, p_max) = telemetry.ping_stats();
                 kv(
                     ui,
                     "RTT Ping (ms)",
                     &format!(
-                        "son={}  min={}  ort={}  max={}",
+                        "last={}  min={}  avg={}  max={}",
                         fmt_opt(p_last),
                         fmt_opt(p_min),
                         fmt_opt(p_avg),
@@ -262,9 +262,9 @@ pub fn show_debug_window(
                 }
                 kv(
                     ui,
-                    "Giden (TX)",
+                    "Outbound (TX)",
                     &format!(
-                        "{} pkt | {:.1} KB | {:.1} kbps | düşen: {}",
+                        "{} pkt | {:.1} KB | {:.1} kbps | dropped: {}",
                         audio.tx_packets.load(Ordering::Relaxed),
                         audio.tx_bytes.load(Ordering::Relaxed) as f64 / 1024.0,
                         telemetry.tx_kbps,
@@ -273,9 +273,9 @@ pub fn show_debug_window(
                 );
                 kv(
                     ui,
-                    "Gelen (RX)",
+                    "Inbound (RX)",
                     &format!(
-                        "{} pkt | {:.1} KB | {:.1} kbps | hata: {}",
+                        "{} pkt | {:.1} KB | {:.1} kbps | errors: {}",
                         audio.rx_packets.load(Ordering::Relaxed),
                         audio.rx_bytes.load(Ordering::Relaxed) as f64 / 1024.0,
                         telemetry.rx_kbps,
@@ -284,66 +284,66 @@ pub fn show_debug_window(
                 );
 
                 ui.add_space(8.0);
-                ui.strong("Ses Motoru & Donanım");
+                ui.strong("Audio Engine & Devices");
                 let in_name = audio.active_in_name.lock().map(|g| g.clone()).unwrap_or_default();
                 let out_name = audio.active_out_name.lock().map(|g| g.clone()).unwrap_or_default();
                 let in_fmt = audio.input_format.lock().map(|g| g.clone()).unwrap_or_default();
                 let out_fmt = audio.output_format.lock().map(|g| g.clone()).unwrap_or_default();
                 let in_rate = audio.input_rate_hz.load(Ordering::Relaxed);
                 let out_rate = audio.output_rate_hz.load(Ordering::Relaxed);
-                kv(ui, "Giriş cihazı", &in_name);
+                kv(ui, "Input device", &in_name);
                 kv(
                     ui,
-                    "Giriş format",
+                    "Input format",
                     &format!("{in_rate} Hz | {} ch | {in_fmt}", audio.input_channels.load(Ordering::Relaxed)),
                 );
-                kv(ui, "Çıkış cihazı", &out_name);
+                kv(ui, "Output device", &out_name);
                 kv(
                     ui,
-                    "Çıkış format",
+                    "Output format",
                     &format!(
                         "{out_rate} Hz | {} ch | {out_fmt} | {}",
                         audio.output_channels.load(Ordering::Relaxed),
-                        if out_rate == SAMPLE_RATE { "fast-path" } else { "lineer interp." }
+                        if out_rate == SAMPLE_RATE { "fast-path" } else { "linear interp." }
                     ),
                 );
                 kv(
                     ui,
-                    "Opus kodek",
+                    "Opus codec",
                     &format!(
-                        "{SAMPLE_RATE} Hz mono | {FRAME_DURATION_MS} ms ({FRAME_SIZE} örnek) | {} kbps | FEC açık",
+                        "{SAMPLE_RATE} Hz mono | {FRAME_DURATION_MS} ms ({FRAME_SIZE} samples) | {} kbps | FEC on",
                         OPUS_BITRATE / 1000
                     ),
                 );
                 kv(
                     ui,
-                    "Son Opus paketi",
-                    &format!("{} bayt", audio.last_opus_bytes.load(Ordering::Relaxed)),
+                    "Last Opus packet",
+                    &format!("{} bytes", audio.last_opus_bytes.load(Ordering::Relaxed)),
                 );
 
                 ui.add_space(8.0);
-                ui.strong("Sinyal İşleme & AI");
+                ui.strong("Signal Processing & AI");
                 let rms = audio.last_rms();
                 let dbfs = if rms > 1e-6 {
                     20.0 * rms.log10()
                 } else {
                     -120.0
                 };
-                kv(ui, "Mikrofon RMS", &format!("{rms:.4} ({dbfs:.1} dBFS)"));
-                kv(ui, "RNNoise AI", if audio.ai_denoise.load(Ordering::Relaxed) { "Açık" } else { "Kapalı" });
-                kv(ui, "VAD olasılığı", &format!("{:.0}%", audio.vad_prob() * 100.0));
-                kv(ui, "High-Pass filtre", "80 Hz");
-                kv(ui, "Noise Gate", if audio.gate_open.load(Ordering::Relaxed) { "Açık (gönderiyor)" } else { "Kapalı (sessiz)" });
-                kv(ui, "Yankı azaltma", if audio.echo_suppression.load(Ordering::Relaxed) { "Açık" } else { "Kapalı" });
-                kv(ui, "Karşı taraf konuşuyor", if audio.remote_speaking.load(Ordering::Relaxed) { "Evet" } else { "Hayır" });
-                kv(ui, "Bas-Konuş (PTT)", if ptt { "Açık" } else { "Kapalı" });
+                kv(ui, "Mic RMS", &format!("{rms:.4} ({dbfs:.1} dBFS)"));
+                kv(ui, "RNNoise AI", if audio.ai_denoise.load(Ordering::Relaxed) { "On" } else { "Off" });
+                kv(ui, "VAD probability", &format!("{:.0}%", audio.vad_prob() * 100.0));
+                kv(ui, "High-Pass filter", "80 Hz");
+                kv(ui, "Noise Gate", if audio.gate_open.load(Ordering::Relaxed) { "Open (sending)" } else { "Closed (silent)" });
+                kv(ui, "Echo suppression", if audio.echo_suppression.load(Ordering::Relaxed) { "On" } else { "Off" });
+                kv(ui, "Remote speaking", if audio.remote_speaking.load(Ordering::Relaxed) { "Yes" } else { "No" });
+                kv(ui, "Push-to-Talk", if ptt { "On" } else { "Off" });
 
                 ui.add_space(8.0);
-                ui.strong("Tampon & Kararlılık");
-                kv(ui, "PLC telafi kareleri", &audio.rx_plc_frames.load(Ordering::Relaxed).to_string());
-                kv(ui, "Oynatma underrun", &audio.play_underruns.load(Ordering::Relaxed).to_string());
-                kv(ui, "Oynatma taşma (drop)", &audio.play_overruns.load(Ordering::Relaxed).to_string());
-                kv(ui, "Aktif mikser kanalı", &audio.active_mix_peers.load(Ordering::Relaxed).to_string());
+                ui.strong("Buffers & Stability");
+                kv(ui, "PLC concealed frames", &audio.rx_plc_frames.load(Ordering::Relaxed).to_string());
+                kv(ui, "Playback underruns", &audio.play_underruns.load(Ordering::Relaxed).to_string());
+                kv(ui, "Playback overruns", &audio.play_overruns.load(Ordering::Relaxed).to_string());
+                kv(ui, "Active mixer channels", &audio.active_mix_peers.load(Ordering::Relaxed).to_string());
             });
         });
 

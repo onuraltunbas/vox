@@ -100,7 +100,7 @@ impl VoxApp {
                     self.self_muted = false;
                     self.audio.self_muted.store(false, Ordering::Relaxed);
                     self.audio.reset_stream_counters();
-                    self.debug.last_event = format!("Odaya girildi ({room_code})");
+                    self.debug.last_event = format!("Joined room ({room_code})");
                     self.debug.last_error = None;
                     self.screen = Screen::InRoom {
                         room_code,
@@ -113,13 +113,13 @@ impl VoxApp {
                 }
                 UiEvent::Reconnecting => {
                     self.debug.reconnect_count += 1;
-                    self.debug.last_event = "Yeniden bağlanılıyor".to_string();
+                    self.debug.last_event = "Reconnecting".to_string();
                     if let Screen::InRoom { reconnecting, .. } = &mut self.screen {
                         *reconnecting = true;
                     }
                 }
                 UiEvent::Reconnected { peers: new_peers } => {
-                    self.debug.last_event = "Yeniden bağlandı".to_string();
+                    self.debug.last_event = "Reconnected".to_string();
                     for p in &new_peers {
                         self.apply_saved_volume(p);
                     }
@@ -158,21 +158,21 @@ impl VoxApp {
                     self.debug.record_ping(ms);
                 }
                 UiEvent::RoomClosed(reason) => {
-                    self.debug.last_event = "Oda kapandı".to_string();
+                    self.debug.last_event = "Room closed".to_string();
                     self.debug.last_error = Some(reason.clone());
                     self.conn = None;
                     self.screen = Screen::Home;
                     self.status_error = Some(reason);
                 }
                 UiEvent::Disconnected(reason) => {
-                    self.debug.last_event = "Bağlantı kesildi".to_string();
+                    self.debug.last_event = "Disconnected".to_string();
                     self.debug.last_error = Some(reason.clone());
                     self.conn = None;
                     self.screen = Screen::Home;
                     self.status_error = Some(reason);
                 }
                 UiEvent::Error(msg) => {
-                    self.debug.last_event = "Hata".to_string();
+                    self.debug.last_event = "Error".to_string();
                     self.debug.last_error = Some(msg.clone());
                     self.conn = None;
                     self.screen = Screen::Home;
@@ -262,7 +262,7 @@ impl eframe::App for VoxApp {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "Yeni sürüm var: v{} (mevcut: v{})",
+                                            "Update available: v{} (current: v{})",
                                             info.version, CURRENT_VERSION
                                         ))
                                         .size(12.5)
@@ -271,10 +271,10 @@ impl eframe::App for VoxApp {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui.small_button("Kapat").clicked() {
+                                            if ui.small_button("Dismiss").clicked() {
                                                 self.update_dismissed = true;
                                             }
-                                            if ui.small_button("İndir").clicked() {
+                                            if ui.small_button("Download").clicked() {
                                                 open_in_browser(&info.url);
                                             }
                                         },
@@ -296,7 +296,7 @@ impl eframe::App for VoxApp {
                                     .color(egui::Color32::from_rgb(92, 224, 152)),
                             );
                             ui.label(
-                                egui::RichText::new("5 kişilik düşük gecikmeli sesli oda")
+                                egui::RichText::new("Low-latency 5-person voice rooms")
                                     .size(13.0)
                                     .color(egui::Color32::from_rgb(150, 158, 173)),
                             );
@@ -304,25 +304,25 @@ impl eframe::App for VoxApp {
 
                         ui.add_space(20.0);
 
-                        ui.label("Adın");
+                        ui.label("Display name");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.settings.display_name)
-                                .hint_text("Örn: Onur")
+                                .hint_text("e.g. Alex")
                                 .desired_width(f32::INFINITY),
                         );
 
                         ui.add_space(10.0);
-                        ui.label("Oda parolası (isteğe bağlı)");
+                        ui.label("Room password (optional)");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.password)
                                 .password(true)
-                                .hint_text("Boş bırakılabilir")
+                                .hint_text("Leave blank for open room")
                                 .desired_width(f32::INFINITY),
                         );
 
                         ui.add_space(18.0);
                         let create_btn = egui::Button::new(
-                            egui::RichText::new("ODA OLUŞTUR").size(15.0).strong(),
+                            egui::RichText::new("CREATE ROOM").size(15.0).strong(),
                         )
                         .fill(egui::Color32::from_rgb(46, 160, 102))
                         .min_size(egui::vec2(ui.available_width(), 42.0));
@@ -345,7 +345,7 @@ impl eframe::App for VoxApp {
                         ui.separator();
                         ui.add_space(12.0);
 
-                        ui.label("Oda kodu ile katıl");
+                        ui.label("Join with room code");
                         ui.horizontal(|ui| {
                             let te = egui::TextEdit::singleline(&mut self.join_code)
                                 .char_limit(6)
@@ -354,7 +354,7 @@ impl eframe::App for VoxApp {
                             ui.add(te);
 
                             let join_btn = egui::Button::new(
-                                egui::RichText::new("ODAYA KATIL").strong(),
+                                egui::RichText::new("JOIN ROOM").strong(),
                             )
                             .min_size(egui::vec2(ui.available_width(), 34.0));
 
@@ -383,7 +383,7 @@ impl eframe::App for VoxApp {
                         ui.separator();
                         ui.add_space(8.0);
                         if ui
-                            .checkbox(&mut self.settings.ai_denoise, "AI Gürültü Engelleme (RNNoise)")
+                            .checkbox(&mut self.settings.ai_denoise, "AI Noise Suppression (RNNoise)")
                             .changed()
                         {
                             self.audio
@@ -394,18 +394,18 @@ impl eframe::App for VoxApp {
 
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label("Mikrofon");
+                            ui.label("Microphone");
                             let cur_in = self
                                 .settings
                                 .input_device
                                 .as_deref()
-                                .unwrap_or("Varsayılan");
+                                .unwrap_or("Default");
                             egui::ComboBox::from_id_salt("in_dev")
                                 .selected_text(cur_in)
                                 .width(220.0)
                                 .show_ui(ui, |ui| {
                                     if ui
-                                        .selectable_label(self.settings.input_device.is_none(), "Varsayılan")
+                                        .selectable_label(self.settings.input_device.is_none(), "Default")
                                         .clicked()
                                     {
                                         self.settings.input_device = None;
@@ -427,18 +427,18 @@ impl eframe::App for VoxApp {
                         });
 
                         ui.horizontal(|ui| {
-                            ui.label("Kulaklık");
+                            ui.label("Headset / Speaker");
                             let cur_out = self
                                 .settings
                                 .output_device
                                 .as_deref()
-                                .unwrap_or("Varsayılan");
+                                .unwrap_or("Default");
                             egui::ComboBox::from_id_salt("out_dev")
                                 .selected_text(cur_out)
                                 .width(220.0)
                                 .show_ui(ui, |ui| {
                                     if ui
-                                        .selectable_label(self.settings.output_device.is_none(), "Varsayılan")
+                                        .selectable_label(self.settings.output_device.is_none(), "Default")
                                         .clicked()
                                     {
                                         self.settings.output_device = None;
@@ -465,9 +465,9 @@ impl eframe::App for VoxApp {
                             ui.add_space(120.0);
                             ui.spinner();
                             ui.add_space(12.0);
-                            ui.label("Sunucuya bağlanılıyor...");
+                            ui.label("Connecting to server...");
                             ui.add_space(20.0);
-                            if ui.button("İptal").clicked() {
+                            if ui.button("Cancel").clicked() {
                                 if let Some(conn) = self.conn.take() {
                                     conn.leave();
                                 }
@@ -491,7 +491,7 @@ impl eframe::App for VoxApp {
                                 .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        egui::RichText::new("Sunucuya yeniden bağlanılıyor, oda korunuyor...")
+                                        egui::RichText::new("Reconnecting to server, keeping your room...")
                                             .size(12.5)
                                             .strong(),
                                     );
@@ -507,12 +507,12 @@ impl eframe::App for VoxApp {
                                     .color(egui::Color32::from_rgb(92, 224, 152)),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let label = if *copied { "Kopyalandı!" } else { "Kopyala" };
+                                let label = if *copied { "Copied!" } else { "Copy" };
                                 if ui.button(label).clicked() {
                                     ui.output_mut(|o| o.copied_text = code_copy.clone());
                                     *copied = true;
                                 }
-                                if ui.button("Davet Linki").clicked() {
+                                if ui.button("Invite Link").clicked() {
                                     ui.output_mut(|o| o.copied_text = format!("vox://{code_copy}"));
                                     *copied = true;
                                 }
@@ -520,7 +520,7 @@ impl eframe::App for VoxApp {
                                     egui::RichText::new(format!(
                                         "{}{}",
                                         room_code,
-                                        if *has_password { " [KİLİTLİ]" } else { "" }
+                                        if *has_password { " [LOCKED]" } else { "" }
                                     ))
                                     .size(18.0)
                                     .strong(),
@@ -531,7 +531,7 @@ impl eframe::App for VoxApp {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new(format!("Katılımcılar ({}/{MAX_ROOM_USERS})", peers.len()))
+                                egui::RichText::new(format!("Participants ({}/{MAX_ROOM_USERS})", peers.len()))
                                     .size(12.0)
                                     .color(egui::Color32::from_rgb(150, 158, 173)),
                             );
@@ -579,7 +579,7 @@ impl eframe::App for VoxApp {
                                             name.push_str(" ★");
                                         }
                                         if is_self {
-                                            name.push_str(" (Sen)");
+                                            name.push_str(" (You)");
                                         }
                                         ui.label(egui::RichText::new(name).strong());
 
@@ -594,7 +594,7 @@ impl eframe::App for VoxApp {
                                                         .ok()
                                                         .and_then(|m| m.get(&peer.user_id).copied())
                                                         .unwrap_or(false);
-                                                    let mute_lbl = if local_mute { "Sesi Aç" } else { "Sustur" };
+                                                    let mute_lbl = if local_mute { "Unmute" } else { "Mute" };
                                                     if ui.small_button(mute_lbl).clicked() {
                                                         local_mute = !local_mute;
                                                         self.audio.set_peer_mute(peer.user_id, local_mute);
@@ -638,7 +638,7 @@ impl eframe::App for VoxApp {
                         ui.add_space(12.0);
 
                         ui.horizontal(|ui| {
-                            ui.label("Genel Ses");
+                            ui.label("Master Volume");
                             if ui
                                 .add(
                                     egui::Slider::new(&mut self.settings.master_volume, 0.0..=1.5)
@@ -653,7 +653,7 @@ impl eframe::App for VoxApp {
 
                         ui.horizontal(|ui| {
                             if ui
-                                .checkbox(&mut self.settings.ai_denoise, "AI Gürültü")
+                                .checkbox(&mut self.settings.ai_denoise, "AI Denoise")
                                 .changed()
                             {
                                 self.audio
@@ -662,7 +662,7 @@ impl eframe::App for VoxApp {
                                 self.settings.save();
                             }
                             if ui
-                                .checkbox(&mut self.settings.echo_suppression, "Yankı Azaltma")
+                                .checkbox(&mut self.settings.echo_suppression, "Echo Suppression")
                                 .changed()
                             {
                                 self.audio
@@ -672,7 +672,7 @@ impl eframe::App for VoxApp {
                             }
                         });
                         if ui
-                            .checkbox(&mut self.settings.push_to_talk, "Bas-Konuş (Boşluk tuşu)")
+                            .checkbox(&mut self.settings.push_to_talk, "Push-to-Talk (Space)")
                             .changed()
                         {
                             self.settings.save();
@@ -703,9 +703,9 @@ impl eframe::App for VoxApp {
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             let mic_lbl = if self.self_muted {
-                                "MİKROFON KAPALI"
+                                "MIC MUTED"
                             } else {
-                                "MİKROFON AÇIK"
+                                "MIC ON"
                             };
                             let mic_color = if self.self_muted {
                                 egui::Color32::from_rgb(180, 62, 62)
@@ -729,7 +729,7 @@ impl eframe::App for VoxApp {
 
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("ODADAN AYRIL").strong())
+                                    egui::Button::new(egui::RichText::new("LEAVE ROOM").strong())
                                         .min_size(egui::vec2(ui.available_width(), 40.0)),
                                 )
                                 .clicked()
