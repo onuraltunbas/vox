@@ -410,7 +410,7 @@ impl VoiceEngine {
                 .context("spawn mix thread")?;
         }
 
-        info!("Voice engine started (user_id={user_id}, udp={server_udp_addr})");
+        info!("Voice engine started (user_id={user_id})");
         Ok(Self {
             stop,
             _device_thread: device_thread,

@@ -6,7 +6,7 @@ use vox_shared::{PeerInfo, MAX_ROOM_USERS};
 
 use crate::audio::engine::AudioSharedState;
 use crate::network::{ActiveConnection, UiEvent};
-use crate::settings::AppSettings;
+use crate::settings::{resolve_server_addr, AppSettings};
 use crate::update::{open_in_browser, spawn_update_check, UpdateInfo, CURRENT_VERSION};
 
 enum Screen {
@@ -220,14 +220,6 @@ impl eframe::App for VoxApp {
                         );
 
                         ui.add_space(10.0);
-                        ui.label("Sunucu adresi");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.settings.server_addr)
-                                .hint_text("45.136.7.207:40001")
-                                .desired_width(f32::INFINITY),
-                        );
-
-                        ui.add_space(10.0);
                         ui.label("Oda parolası (isteğe bağlı)");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.password)
@@ -248,7 +240,7 @@ impl eframe::App for VoxApp {
                             self.status_error = None;
                             let conn = ActiveConnection::connect_create(
                                 &self.rt,
-                                self.settings.server_addr.clone(),
+                                resolve_server_addr(),
                                 self.settings.display_name.clone(),
                                 self.optional_password(),
                                 self.audio.clone(),
@@ -279,7 +271,7 @@ impl eframe::App for VoxApp {
                                 self.status_error = None;
                                 let conn = ActiveConnection::connect_join(
                                     &self.rt,
-                                    self.settings.server_addr.clone(),
+                                    resolve_server_addr(),
                                     self.join_code.trim().to_uppercase(),
                                     self.settings.display_name.clone(),
                                     self.optional_password(),

@@ -65,11 +65,18 @@ pub struct JoinResult {
     pub peers: Vec<PeerInfo>,
 }
 
+/// Maximum concurrent rooms allowed on the server (prevents memory exhaustion).
+const MAX_ROOMS: usize = 200;
+
+/// Maximum password length accepted.
+const MAX_PASSWORD_LEN: usize = 128;
+
 #[derive(Debug, Clone)]
 pub enum RoomError {
     NotFound,
     Full,
     InvalidPassword,
+    ServerBusy,
     Internal,
 }
 
@@ -79,6 +86,7 @@ impl RoomError {
             Self::NotFound => "room_not_found",
             Self::Full => "room_full",
             Self::InvalidPassword => "invalid_password",
+            Self::ServerBusy => "server_busy",
             Self::Internal => "internal_error",
         }
     }
@@ -88,6 +96,7 @@ impl RoomError {
             Self::NotFound => "Room not found.",
             Self::Full => "Room is full (max 5 users).",
             Self::InvalidPassword => "Incorrect room password.",
+            Self::ServerBusy => "Server is busy. Please try again later.",
             Self::Internal => "Internal server error.",
         }
     }
@@ -106,16 +115,24 @@ pub struct RoomManager {
 }
 
 fn sanitize_name(name: &str) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return "Guest".to_string();
+    let cleaned: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_DISPLAY_NAME_LEN)
+        .collect();
+    if cleaned.is_empty() {
+        "Guest".to_string()
+    } else {
+        cleaned
     }
-    trimmed.chars().take(MAX_DISPLAY_NAME_LEN).collect()
 }
 
 fn normalize_password(password: Option<String>) -> Option<String> {
     password
-        .map(|p| p.trim().to_string())
+        .map(|p| p.trim().chars().take(MAX_PASSWORD_LEN).collect::<String>())
         .filter(|p| !p.is_empty())
 }
 
@@ -138,6 +155,9 @@ impl RoomManager {
         let display_name = sanitize_name(&display_name);
 
         let mut state = self.inner.write().await;
+        if state.rooms.len() >= MAX_ROOMS {
+            return Err(RoomError::ServerBusy);
+        }
         let mut code = generate_room_code();
         while state.rooms.contains_key(&code) {
             code = generate_room_code();

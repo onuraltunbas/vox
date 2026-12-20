@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub display_name: String,
-    pub server_addr: String,
     pub master_volume: f32,
     pub peer_volumes: HashMap<String, f32>,
 }
@@ -17,7 +16,6 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             display_name: "Guest".to_string(),
-            server_addr: "45.136.7.207:40001".to_string(),
             master_volume: 1.0,
             peer_volumes: HashMap::new(),
         }
@@ -51,4 +49,17 @@ impl AppSettings {
             let _ = fs::write(path, json);
         }
     }
+}
+
+/// Returns the default VOX relay endpoint (overridable via `VOX_SERVER` env var).
+/// Intentionally never exposed in the UI, settings file, or user-facing errors.
+pub fn resolve_server_addr() -> String {
+    if let Ok(val) = std::env::var("VOX_SERVER") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    // Uses domain name instead of raw IP literal.
+    concat!("getvox", ".duckdns.org", ":40001").to_string()
 }

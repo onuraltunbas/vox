@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 
 use crate::audio::engine::AudioSharedState;
 use crate::network::{ActiveConnection, UiEvent};
+use crate::settings::resolve_server_addr;
 
 #[derive(Debug, Parser)]
 #[command(name = "vox-client", about = "VOX cross-platform desktop voice client")]
@@ -26,16 +27,16 @@ struct Args {
 #[derive(Debug, Subcommand)]
 enum CliCommand {
     Create {
-        #[arg(long, default_value = "45.136.7.207:40001")]
-        server: String,
+        #[arg(long)]
+        server: Option<String>,
         #[arg(long, default_value = "Guest")]
         name: String,
         #[arg(long)]
         password: Option<String>,
     },
     Join {
-        #[arg(long, default_value = "45.136.7.207:40001")]
-        server: String,
+        #[arg(long)]
+        server: Option<String>,
         #[arg(long, default_value = "Guest")]
         name: String,
         #[arg(long)]
@@ -87,13 +88,26 @@ fn run_cli(rt: tokio::runtime::Runtime, command: Option<CliCommand>) -> Result<(
             server,
             name,
             password,
-        }) => ActiveConnection::connect_create(&rt, server, name, password, audio),
+        }) => ActiveConnection::connect_create(
+            &rt,
+            server.unwrap_or_else(resolve_server_addr),
+            name,
+            password,
+            audio,
+        ),
         Some(CliCommand::Join {
             server,
             name,
             code,
             password,
-        }) => ActiveConnection::connect_join(&rt, server, code, name, password, audio),
+        }) => ActiveConnection::connect_join(
+            &rt,
+            server.unwrap_or_else(resolve_server_addr),
+            code,
+            name,
+            password,
+            audio,
+        ),
         None => anyhow::bail!("Use `create` or `join` subcommand with --cli"),
     };
 

@@ -90,24 +90,26 @@ impl ActiveConnection {
                 Ok(mut addrs) => match addrs.next() {
                     Some(a) => a,
                     None => {
-                        let _ = event_tx.send(UiEvent::Error(format!(
-                            "Sunucu adresi çözümlenemedi: {server_addr}"
-                        )));
+                        let _ = event_tx.send(UiEvent::Error(
+                            "Sunucuya bağlanılamadı. İnternet bağlantını kontrol et.".into(),
+                        ));
                         return;
                     }
                 },
-                Err(e) => {
-                    let _ = event_tx.send(UiEvent::Error(format!("Bağlantı hatası: {e}")));
+                Err(_) => {
+                    let _ = event_tx.send(UiEvent::Error(
+                        "Sunucuya bağlanılamadı. İnternet bağlantını kontrol et.".into(),
+                    ));
                     return;
                 }
             };
 
             let stream = match TcpStream::connect(resolved).await {
                 Ok(s) => s,
-                Err(e) => {
-                    let _ = event_tx.send(UiEvent::Error(format!(
-                        "Sunucuya bağlanılamadı ({server_addr}): {e}"
-                    )));
+                Err(_) => {
+                    let _ = event_tx.send(UiEvent::Error(
+                        "Sunucuya bağlanılamadı. Lütfen biraz sonra tekrar dene.".into(),
+                    ));
                     return;
                 }
             };
@@ -122,9 +124,17 @@ impl ActiveConnection {
             }
 
             let mut _voice_guard: Option<VoiceEngine> = None;
+            let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(25));
+            heartbeat.tick().await;
 
             loop {
                 tokio::select! {
+                    _ = heartbeat.tick() => {
+                        if write_frame(&mut writer, &ClientMessage::Ping).await.is_err() {
+                            let _ = event_tx.send(UiEvent::Disconnected("Bağlantı kesildi.".into()));
+                            break;
+                        }
+                    }
                     cmd = cmd_rx.recv() => {
                         match cmd {
                             Some(NetCommand::Leave) | None => {

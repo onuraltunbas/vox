@@ -1,13 +1,21 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::net::UdpSocket;
 use tracing::{debug, info, warn};
-use vox_shared::{VoiceHeader, VoicePacketType, MAX_UDP_PACKET_BYTES};
+use vox_shared::{VoiceHeader, VoicePacketType, MAX_UDP_PACKET_BYTES, VOICE_HEADER_LEN};
 
+use crate::limits::SessionPacketLimiter;
 use crate::rooms::RoomManager;
+
+/// Upper bound for encrypted Opus voice packets (prevents jumbo/amplification abuse).
+const MAX_VOICE_PACKET_BYTES: usize = 1_200;
 
 pub async fn run_udp_router(socket: Arc<UdpSocket>, rooms: RoomManager) {
     let mut buf = vec![0u8; MAX_UDP_PACKET_BYTES];
+    // Normal 20 ms voice = 50 packets/sec. Allow burst headroom up to 80/sec per session.
+    let pkt_limiter = SessionPacketLimiter::new(Duration::from_secs(1), 80);
+
     info!("UDP voice router listening on {}", socket.local_addr().unwrap());
 
     loop {
@@ -19,11 +27,19 @@ pub async fn run_udp_router(socket: Arc<UdpSocket>, rooms: RoomManager) {
             }
         };
 
+        if len < VOICE_HEADER_LEN || len > MAX_VOICE_PACKET_BYTES {
+            continue;
+        }
+
         let packet = &buf[..len];
         let Ok(header) = VoiceHeader::parse(packet) else {
-            debug!("Dropped malformed UDP packet from {src}");
+            debug!("Dropped malformed UDP packet");
             continue;
         };
+
+        if !pkt_limiter.allow(header.session_id) {
+            continue;
+        }
 
         let forward = header.packet_type == VoicePacketType::Audio;
         let Some(targets) = rooms
@@ -35,9 +51,7 @@ pub async fn run_udp_router(socket: Arc<UdpSocket>, rooms: RoomManager) {
 
         if forward {
             for target in targets {
-                if let Err(e) = socket.send_to(packet, target).await {
-                    debug!("Failed forwarding UDP packet to {target}: {e}");
-                }
+                let _ = socket.send_to(packet, target).await;
             }
         }
     }

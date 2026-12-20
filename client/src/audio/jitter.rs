@@ -35,11 +35,14 @@ impl JitterBuffer {
 
     pub fn push(&mut self, seq: u32, payload: Vec<u8>) {
         if let Some(expected) = self.next_seq {
-            // Drop packets that are too old (handles simple wrap-around safely).
+            // Drop duplicate or replayed/stale packets.
             let diff = seq.wrapping_sub(expected) as i32;
             if diff < 0 && diff > -1000 {
                 return;
             }
+        }
+        if self.packets.contains_key(&seq) {
+            return;
         }
         self.packets.insert(seq, payload);
 
