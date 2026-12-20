@@ -95,7 +95,7 @@ async fn handle_ws_client(
     });
 
     let mut active_session: Option<u64> = None;
-    let audio_limiter = crate::limits::SessionPacketLimiter::new(Duration::from_secs(1), 80);
+    let audio_limiter = crate::limits::SessionPacketLimiter::new(Duration::from_secs(1), 110);
 
     loop {
         let incoming = tokio::time::timeout(WS_IDLE_TIMEOUT, ws_rx.next()).await;

@@ -244,6 +244,8 @@ impl ActiveConnection {
 
                 let _ = event_tx.send(UiEvent::TransportMode("WSS/443 (Eduroam/TLS Mode)".into()));
                 let (mut ws_tx, mut ws_rx) = ws_stream.split();
+                let (ws_audio_out_tx, mut ws_audio_out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+                let (ws_audio_in_tx, ws_audio_in_rx) = crossbeam_channel::bounded::<(u32, Vec<u8>)>(64);
                 let Ok(init_json) = serde_json::to_string(&next_msg) else {
                     return;
                 };
@@ -259,6 +261,12 @@ impl ActiveConnection {
 
                 loop {
                     tokio::select! {
+                        Some(audio_pkt) = ws_audio_out_rx.recv() => {
+                            if ws_tx.send(Message::Binary(audio_pkt)).await.is_err() {
+                                drop_for_reconnect = true;
+                                break;
+                            }
+                        }
                         _ = heartbeat.tick() => {
                             last_ping_sent = Some(std::time::Instant::now());
                             if let Ok(p) = serde_json::to_string(&ClientMessage::Ping) {
@@ -290,6 +298,20 @@ impl ActiveConnection {
                             match incoming {
                                 Some(Ok(Message::Text(text))) => {
                                     if let Ok(msg) = serde_json::from_str::<ServerMessage>(&text) {
+                                        if let ServerMessage::RoomCreated { user_id, .. }
+                                            | ServerMessage::RoomJoined { user_id, .. } = &msg
+                                        {
+                                            if _voice_guard.is_none() {
+                                                if let Ok(engine) = VoiceEngine::start_ws_pcm(
+                                                    *user_id,
+                                                    audio_shared.clone(),
+                                                    ws_audio_out_tx.clone(),
+                                                    ws_audio_in_rx.clone(),
+                                                ) {
+                                                    _voice_guard = Some(engine);
+                                                }
+                                            }
+                                        }
                                         let should_exit = handle_server_msg(
                                             msg,
                                             None,
@@ -306,6 +328,12 @@ impl ActiveConnection {
                                         if should_exit {
                                             break 'outer;
                                         }
+                                    }
+                                }
+                                Some(Ok(Message::Binary(bin))) => {
+                                    if bin.len() >= 6 {
+                                        let uid = u32::from_be_bytes([bin[0], bin[1], bin[2], bin[3]]);
+                                        let _ = ws_audio_in_tx.try_send((uid, bin[4..].to_vec()));
                                     }
                                 }
                                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {

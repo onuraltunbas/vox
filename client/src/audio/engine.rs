@@ -202,7 +202,7 @@ impl PeerDecoder {
         let decoder = Decoder::new(SampleRate::Hz48000, Channels::Mono)?;
         Ok(Self {
             decoder,
-            jitter: JitterBuffer::new(2, 8),
+            jitter: JitterBuffer::new(2, 10),
             pcm: vec![0.0f32; FRAME_SIZE],
         })
     }
@@ -254,6 +254,179 @@ pub struct VoiceEngine {
 }
 
 impl VoiceEngine {
+    /// Starts a WSS/443 fallback voice engine (16 kHz mono Int16 PCM over encrypted TLS
+    /// WebSocket). Works on eduroam/corporate networks where UDP is blocked and interoperates
+    /// directly with the browser client (`/app/`).
+    pub fn start_ws_pcm(
+        user_id: u32,
+        shared: Arc<AudioSharedState>,
+        ws_out_tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+        ws_in_rx: Receiver<(u32, Vec<u8>)>,
+    ) -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (cap_tx, cap_rx): (Sender<Vec<f32>>, Receiver<Vec<f32>>) = bounded(32);
+        let (play_tx, play_rx): (Sender<Vec<f32>>, Receiver<Vec<f32>>) = bounded(16);
+
+        let device_thread = {
+            let stop = stop.clone();
+            let shared_dev = shared.clone();
+            let preferred_in = shared.input_device.lock().ok().and_then(|g| g.clone());
+            let preferred_out = shared.output_device.lock().ok().and_then(|g| g.clone());
+            std::thread::Builder::new()
+                .name("vox-cpal-ws".into())
+                .spawn(move || {
+                    let mut in_err = Arc::new(AtomicBool::new(false));
+                    let mut out_err = Arc::new(AtomicBool::new(false));
+
+                    let open_in = |flag: Arc<AtomicBool>, tx: Sender<Vec<f32>>| -> Option<Stream> {
+                        let host = cpal::default_host();
+                        let dev = preferred_in
+                            .as_deref()
+                            .and_then(|n| {
+                                host.input_devices()
+                                    .ok()
+                                    .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(n)))
+                            })
+                            .or_else(|| host.default_input_device())?;
+                        let stream = start_input_stream(&dev, tx, flag).ok()?;
+                        let _ = stream.play();
+                        Some(stream)
+                    };
+                    let open_out = |flag: Arc<AtomicBool>, rx: Receiver<Vec<f32>>| -> Option<Stream> {
+                        let host = cpal::default_host();
+                        let dev = preferred_out
+                            .as_deref()
+                            .and_then(|n| {
+                                host.output_devices()
+                                    .ok()
+                                    .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(n)))
+                            })
+                            .or_else(|| host.default_output_device())?;
+                        let stream = start_output_stream(&dev, rx, shared_dev.clone(), flag).ok()?;
+                        let _ = stream.play();
+                        Some(stream)
+                    };
+
+                    let mut in_s = open_in(in_err.clone(), cap_tx.clone());
+                    let mut out_s = open_out(out_err.clone(), play_rx.clone());
+                    while !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(250));
+                        if in_err.load(Ordering::Relaxed) {
+                            drop(in_s.take());
+                            in_err = Arc::new(AtomicBool::new(false));
+                            in_s = open_in(in_err.clone(), cap_tx.clone());
+                        }
+                        if out_err.load(Ordering::Relaxed) {
+                            drop(out_s.take());
+                            out_err = Arc::new(AtomicBool::new(false));
+                            out_s = open_out(out_err.clone(), play_rx.clone());
+                        }
+                    }
+                    drop(in_s);
+                    drop(out_s);
+                })
+                .context("spawn ws cpal thread")?
+        };
+
+        // Capture -> AI Denoise -> 16 kHz Int16 PCM (640 bytes / 20 ms) -> WSS out
+        {
+            let stop = stop.clone();
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("vox-ws-enc".into())
+                .spawn(move || {
+                    let mut processor = VoiceProcessor::new();
+                    let mut out_bytes = Vec::with_capacity(640);
+                    while !stop.load(Ordering::Relaxed) {
+                        let Ok(mut frame) = cap_rx.recv_timeout(Duration::from_millis(100)) else {
+                            continue;
+                        };
+                        if shared.self_muted.load(Ordering::Relaxed) {
+                            shared.set_self_level(0.0);
+                            shared.gate_open.store(false, Ordering::Relaxed);
+                            continue;
+                        }
+                        let ai_on = shared.ai_denoise.load(Ordering::Relaxed);
+                        let (should_send, speaking, rms, vad) = processor.process(&mut frame, ai_on);
+                        shared.last_rms_bits.store(rms.to_bits(), Ordering::Relaxed);
+                        shared.vad_prob_bits.store(vad.to_bits(), Ordering::Relaxed);
+                        shared.gate_open.store(should_send, Ordering::Relaxed);
+                        shared.set_self_level((rms * 4.5).clamp(0.0, 1.0));
+                        if speaking {
+                            shared.mark_speaking(user_id);
+                        }
+                        if !should_send {
+                            continue;
+                        }
+                        // Downsample 48 kHz -> 16 kHz (3:1) into Int16 LE bytes.
+                        out_bytes.clear();
+                        for chunk in frame.chunks_exact(3) {
+                            let avg = ((chunk[0] + chunk[1] + chunk[2]) / 3.0).clamp(-1.0, 1.0);
+                            let s = (avg * i16::MAX as f32) as i16;
+                            out_bytes.extend_from_slice(&s.to_le_bytes());
+                        }
+                        let len = out_bytes.len() as u64;
+                        if ws_out_tx.try_send(out_bytes.clone()).is_ok() {
+                            shared.tx_packets.fetch_add(1, Ordering::Relaxed);
+                            shared.tx_bytes.fetch_add(len, Ordering::Relaxed);
+                        } else {
+                            shared.tx_dropped.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                })
+                .context("spawn ws encode thread")?;
+        }
+
+        // WSS in (16 kHz Int16 PCM) -> Upsample 48 kHz -> Mixer -> Playback
+        {
+            let stop = stop.clone();
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("vox-ws-mix".into())
+                .spawn(move || {
+                    let mut mixed = vec![0.0f32; FRAME_SIZE];
+                    while !stop.load(Ordering::Relaxed) {
+                        let Ok((uid, pcm_bytes)) = ws_in_rx.recv_timeout(Duration::from_millis(50)) else {
+                            continue;
+                        };
+                        if uid == user_id || pcm_bytes.len() < 2 {
+                            continue;
+                        }
+                        shared.rx_packets.fetch_add(1, Ordering::Relaxed);
+                        shared.rx_bytes.fetch_add(pcm_bytes.len() as u64, Ordering::Relaxed);
+                        let mut up = Vec::with_capacity(FRAME_SIZE);
+                        for pair in pcm_bytes.chunks_exact(2) {
+                            let s = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0;
+                            up.push(s);
+                            up.push(s);
+                            up.push(s);
+                            if up.len() >= FRAME_SIZE {
+                                break;
+                            }
+                        }
+                        if rms_level(&up) > 0.012 {
+                            shared.mark_speaking(uid);
+                        }
+                        let gains = shared.peer_gains.lock().map(|g| g.clone()).unwrap_or_default();
+                        let mutes = shared.peer_mutes.lock().map(|m| m.clone()).unwrap_or_default();
+                        let master = shared.master_gain.lock().map(|m| *m).unwrap_or(1.0);
+                        let refs = [(uid, up.as_slice())];
+                        mix_frames(&refs, &gains, &mutes, master, &mut mixed);
+                        if play_tx.len() <= 6 {
+                            let _ = play_tx.try_send(mixed.clone());
+                        }
+                    }
+                })
+                .context("spawn ws mix thread")?;
+        }
+
+        info!("WSS/443 voice engine started (user_id={user_id})");
+        Ok(Self {
+            stop,
+            _device_thread: device_thread,
+        })
+    }
+
     pub fn start(
         socket: Arc<UdpSocket>,
         server_udp_addr: SocketAddr,
@@ -474,7 +647,7 @@ impl VoiceEngine {
                         Ok(mut e) => {
                             let _ = e.set_bitrate(audiopus::Bitrate::BitsPerSecond(OPUS_BITRATE));
                             let _ = e.set_inband_fec(true);
-                            let _ = e.set_packet_loss_perc(10);
+                            let _ = e.set_packet_loss_perc(20);
                             e
                         }
                         Err(e) => {

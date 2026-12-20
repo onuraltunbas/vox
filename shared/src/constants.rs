@@ -10,8 +10,8 @@ pub const FRAME_DURATION_MS: u32 = 20;
 /// Samples per 20 ms frame at 48 kHz (48_000 * 0.020 = 960).
 pub const FRAME_SIZE: usize = (SAMPLE_RATE * FRAME_DURATION_MS / 1000) as usize;
 
-/// Target Opus bitrate in bits per second.
-pub const OPUS_BITRATE: i32 = 48_000;
+/// Target Opus bitrate in bits per second (tuned for clear speech on weak links).
+pub const OPUS_BITRATE: i32 = 32_000;
 
 /// Fixed room capacity (owner + up to 4 peers).
 pub const MAX_ROOM_USERS: usize = 5;
