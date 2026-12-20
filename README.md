@@ -10,6 +10,8 @@ Website: https://getvox.duckdns.org
 - Automatically generated 6-character room codes with optional password protection.
 - Low-latency audio with per-user volume controls (saved locally), mute, and speaking indicators.
 - Built-in protection against clipping when multiple people speak at the same time.
+- Encrypted voice transport, rate limiting, and brute-force protection.
+- In-app update notifications for new releases.
 - Clean, minimal desktop interface with an optional headless CLI mode.
 
 ## Downloads
