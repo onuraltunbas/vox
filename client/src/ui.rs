@@ -164,6 +164,9 @@ impl VoxApp {
                     self.ping_ms = Some(ms);
                     self.debug.record_ping(ms);
                 }
+                UiEvent::TransportMode(mode) => {
+                    self.debug.transport_mode = mode;
+                }
                 UiEvent::RoomClosed(reason) => {
                     self.debug.last_event = "Room closed".to_string();
                     self.debug.last_error = Some(reason.clone());

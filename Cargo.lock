@@ -3505,6 +3505,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
+]
+
+[[package]]
 name = "tokio-tungstenite"
 version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3512,8 +3522,12 @@ checksum = "edc5f74e248dc973e0dbb7b74c7e0d6fcc301c694ff50049504004ef4d0cdcd9"
 dependencies = [
  "futures-util",
  "log",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls",
  "tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -3636,6 +3650,8 @@ dependencies = [
  "httparse",
  "log",
  "rand",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 1.0.69",
  "utf-8",
@@ -3766,7 +3782,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vox-client"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "audiopus",
@@ -3775,10 +3791,12 @@ dependencies = [
  "crossbeam-channel",
  "directories",
  "eframe",
+ "futures-util",
  "nnnoiseless",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "ureq",
@@ -3787,7 +3805,7 @@ dependencies = [
 
 [[package]]
 name = "vox-server"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3805,7 +3823,7 @@ dependencies = [
 
 [[package]]
 name = "vox-shared"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "chacha20poly1305",
  "serde",

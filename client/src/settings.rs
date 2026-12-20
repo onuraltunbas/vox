@@ -81,3 +81,15 @@ pub fn resolve_server_addr() -> String {
     }
     concat!("getvox", ".duckdns.org", ":40001").to_string()
 }
+
+/// Returns the HTTPS/WSS (port 443) fallback endpoint used automatically on
+/// restrictive networks such as eduroam where raw TCP/UDP ports are blocked.
+pub fn resolve_wss_url() -> String {
+    if let Ok(val) = std::env::var("VOX_WSS_URL") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    concat!("wss://", "getvox", ".duckdns.org", "/ws").to_string()
+}

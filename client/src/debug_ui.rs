@@ -16,6 +16,7 @@ pub struct DebugTelemetry {
     pub ping_history: VecDeque<u32>,
     pub reconnect_count: u32,
     pub last_event: String,
+    pub transport_mode: String,
     pub last_error: Option<String>,
     pub last_bw_sample: Instant,
     pub prev_tx_bytes: u64,
@@ -32,6 +33,7 @@ impl Default for DebugTelemetry {
             ping_history: VecDeque::with_capacity(40),
             reconnect_count: 0,
             last_event: "Ready".to_string(),
+            transport_mode: "-".to_string(),
             last_error: None,
             last_bw_sample: Instant::now(),
             prev_tx_bytes: 0,
@@ -238,6 +240,7 @@ pub fn show_debug_window(
                 kv(ui, "Uptime", &format!("{} s", telemetry.started_at.elapsed().as_secs()));
                 kv(ui, "Room", &format!("{} ({}/{MAX_ROOM_USERS})", room_code.unwrap_or("-"), peer_count));
                 kv(ui, "Reconnects", &telemetry.reconnect_count.to_string());
+                kv(ui, "Transport", &telemetry.transport_mode);
                 kv(ui, "Last event", &telemetry.last_event);
                 if let Some(err) = &telemetry.last_error {
                     ui.colored_label(egui::Color32::from_rgb(245, 110, 110), format!("Last error: {err}"));
