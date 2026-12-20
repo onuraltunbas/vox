@@ -3148,6 +3148,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
+]
+
+[[package]]
 name = "sharded-slab"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3755,7 +3766,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vox-client"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "audiopus",
@@ -3776,7 +3787,7 @@ dependencies = [
 
 [[package]]
 name = "vox-server"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3794,11 +3805,12 @@ dependencies = [
 
 [[package]]
 name = "vox-shared"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "chacha20poly1305",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 1.0.69",
  "tokio",
 ]

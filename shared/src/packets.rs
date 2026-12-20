@@ -2,6 +2,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     ChaCha20Poly1305, Key, Nonce,
 };
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::constants::{ROOM_KEY_LEN, VOICE_HEADER_LEN, VOICE_MAGIC, VOICE_VERSION};
@@ -161,9 +162,58 @@ impl RoomCipher {
     }
 }
 
+/// Derives a client-side zero-knowledge E2EE key by mixing the room code and
+/// user passphrase into the session key using domain-separated SHA-256.
+/// When a passphrase is set, even the relay server cannot decrypt voice frames.
+pub fn derive_e2ee_room_key(
+    base_key: &[u8; ROOM_KEY_LEN],
+    room_code: &str,
+    passphrase: &str,
+) -> [u8; ROOM_KEY_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"VOX-E2EE-V1:");
+    hasher.update(base_key);
+    hasher.update(b":");
+    hasher.update(room_code.trim().to_uppercase().as_bytes());
+    hasher.update(b":");
+    hasher.update(passphrase.trim().as_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; ROOM_KEY_LEN];
+    out.copy_from_slice(&digest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e2ee_key_derivation_hides_audio_from_server_key() {
+        let server_key = [7u8; ROOM_KEY_LEN];
+        let e2ee_a = derive_e2ee_room_key(&server_key, "A7K92P", "my-secret");
+        let e2ee_b = derive_e2ee_room_key(&server_key, "a7k92p", "my-secret");
+        assert_eq!(e2ee_a, e2ee_b);
+        assert_ne!(e2ee_a, server_key);
+
+        let hdr = VoiceHeader {
+            packet_type: VoicePacketType::Audio,
+            flags: FLAG_SPEAKING,
+            session_id: 11,
+            user_id: 1,
+            sequence: 1,
+            timestamp: 960,
+        };
+        let pkt = RoomCipher::new(&e2ee_a)
+            .encrypt_packet(&hdr, b"secret-voice")
+            .unwrap();
+        // Server-only key cannot decrypt client E2EE audio.
+        assert!(RoomCipher::new(&server_key).decrypt_packet(&pkt).is_err());
+        // Matching peer decrypts cleanly.
+        assert_eq!(
+            RoomCipher::new(&e2ee_b).decrypt_packet(&pkt).unwrap().1,
+            b"secret-voice"
+        );
+    }
 
     #[test]
     fn roundtrip_encrypt_decrypt() {

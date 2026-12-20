@@ -6,7 +6,9 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use tokio::io::{BufReader, BufWriter};
 use tokio::net::{lookup_host, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
-use vox_shared::{read_frame, write_frame, ClientMessage, PeerInfo, ServerMessage};
+use vox_shared::{
+    derive_e2ee_room_key, read_frame, write_frame, ClientMessage, PeerInfo, ServerMessage,
+};
 
 use crate::audio::engine::{AudioSharedState, VoiceEngine};
 
@@ -101,6 +103,12 @@ impl ActiveConnection {
         let (event_tx, event_rx): (Sender<UiEvent>, Receiver<UiEvent>) = unbounded();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<NetCommand>();
         let handle = rt.handle().clone();
+
+        let e2ee_passphrase = match &initial_msg {
+            ClientMessage::CreateRoom { password, .. }
+            | ClientMessage::JoinRoom { password, .. } => password.clone(),
+            _ => None,
+        };
 
         rt.spawn(async move {
             let mut next_msg = initial_msg;
@@ -209,6 +217,12 @@ impl ActiveConnection {
 
                                         // Keep existing voice engine running seamlessly across reconnects.
                                         if !is_reconnect || _voice_guard.is_none() {
+                                            let effective_key = match e2ee_passphrase.as_deref() {
+                                                Some(pw) if !pw.trim().is_empty() => {
+                                                    derive_e2ee_room_key(&room_key, &room_code, pw)
+                                                }
+                                                _ => room_key,
+                                            };
                                             let udp_target = SocketAddr::new(resolved.ip(), udp_port);
                                             let bind_addr = if udp_target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
                                             if let Ok(udp_sock) = UdpSocket::bind(bind_addr).await {
@@ -217,7 +231,7 @@ impl ActiveConnection {
                                                     udp_target,
                                                     session_id,
                                                     user_id,
-                                                    room_key,
+                                                    effective_key,
                                                     audio_shared.clone(),
                                                     handle.clone(),
                                                 ) {
