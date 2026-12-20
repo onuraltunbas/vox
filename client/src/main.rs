@@ -122,6 +122,10 @@ fn run_cli(rt: tokio::runtime::Runtime, command: Option<CliCommand>) -> Result<(
                     println!("  - {} (id={})", p.display_name, p.user_id);
                 }
             }
+            Ok(UiEvent::Reconnecting) => println!("... reconnecting (room preserved)"),
+            Ok(UiEvent::Reconnected { peers }) => {
+                println!("* reconnected ({} peers in room)", peers.len());
+            }
             Ok(UiEvent::PeerJoined(p)) => println!("+ {} joined", p.display_name),
             Ok(UiEvent::PeerLeft(uid)) => println!("- user {uid} left"),
             Ok(UiEvent::PeerMuted { user_id, muted }) => {

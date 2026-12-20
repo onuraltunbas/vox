@@ -18,6 +18,7 @@ enum Screen {
         has_password: bool,
         peers: Vec<PeerInfo>,
         copied: bool,
+        reconnecting: bool,
     },
 }
 
@@ -89,7 +90,27 @@ impl VoxApp {
                         has_password,
                         peers,
                         copied: false,
+                        reconnecting: false,
                     };
+                }
+                UiEvent::Reconnecting => {
+                    if let Screen::InRoom { reconnecting, .. } = &mut self.screen {
+                        *reconnecting = true;
+                    }
+                }
+                UiEvent::Reconnected { peers: new_peers } => {
+                    for p in &new_peers {
+                        self.apply_saved_volume(p);
+                    }
+                    if let Screen::InRoom {
+                        peers,
+                        reconnecting,
+                        ..
+                    } = &mut self.screen
+                    {
+                        *peers = new_peers;
+                        *reconnecting = false;
+                    }
                 }
                 UiEvent::PeerJoined(peer) => {
                     self.apply_saved_volume(&peer);
@@ -310,7 +331,22 @@ impl eframe::App for VoxApp {
                         has_password,
                         peers,
                         copied,
+                        reconnecting,
                     } => {
+                        if *reconnecting {
+                            egui::Frame::default()
+                                .fill(egui::Color32::from_rgb(64, 52, 22))
+                                .rounding(egui::Rounding::same(6.0))
+                                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new("Sunucuya yeniden bağlanılıyor, oda korunuyor...")
+                                            .size(12.5)
+                                            .strong(),
+                                    );
+                                });
+                            ui.add_space(8.0);
+                        }
                         let code_copy = room_code.clone();
                         ui.horizontal(|ui| {
                             ui.label(

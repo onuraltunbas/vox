@@ -172,6 +172,36 @@ async fn handle_client(
                     }
                 }
             }
+            ClientMessage::ReconnectRoom {
+                room_code,
+                session_id,
+                display_name,
+                muted,
+            } => {
+                match rooms
+                    .reconnect_room(room_code, session_id, display_name, muted, tx.clone())
+                    .await
+                {
+                    Ok(res) => {
+                        active_session = Some(res.session_id);
+                        let _ = tx.send(ServerMessage::RoomJoined {
+                            room_code: res.room_code,
+                            user_id: res.user_id,
+                            session_id: res.session_id,
+                            udp_port: advertised_udp_port,
+                            room_key: res.room_key,
+                            has_password: res.has_password,
+                            peers: res.peers,
+                        });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(ServerMessage::Error {
+                            code: err.code().to_string(),
+                            message: err.message().to_string(),
+                        });
+                    }
+                }
+            }
             ClientMessage::LeaveRoom => {
                 if let Some(sid) = active_session.take() {
                     rooms.leave_session(sid).await;
@@ -189,7 +219,15 @@ async fn handle_client(
     }
 
     if let Some(sid) = active_session.take() {
-        rooms.leave_session(sid).await;
+        // Detach temporarily so brief network hiccups or server restarts can reconnect seamlessly.
+        rooms.detach_session(sid).await;
+        let rooms_gc = rooms.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            if rooms_gc.is_session_detached(sid).await {
+                rooms_gc.leave_session(sid).await;
+            }
+        });
     }
     drop(tx);
     let _ = writer_task.await;

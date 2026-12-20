@@ -25,6 +25,15 @@ pub enum ClientMessage {
         #[serde(default)]
         password: Option<String>,
     },
+    /// Seamlessly re-attaches a client to its existing room session after a
+    /// brief network drop or server restart.
+    ReconnectRoom {
+        room_code: String,
+        session_id: u64,
+        display_name: String,
+        #[serde(default)]
+        muted: bool,
+    },
     LeaveRoom,
     SetMuted {
         muted: bool,

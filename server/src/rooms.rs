@@ -1,11 +1,16 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, RwLock};
+use tracing::{info, warn};
 use vox_shared::{PeerInfo, ServerMessage, MAX_DISPLAY_NAME_LEN, MAX_ROOM_USERS, ROOM_KEY_LEN};
 
-use crate::security::{generate_room_code, generate_room_key, generate_session_id, hash_password, verify_password};
+use crate::security::{
+    generate_room_code, generate_room_key, generate_session_id, hash_password, verify_password,
+};
 
 pub type ControlTx = mpsc::UnboundedSender<ServerMessage>;
 
@@ -17,7 +22,7 @@ pub struct Member {
     pub is_owner: bool,
     pub muted: bool,
     pub udp_addr: Option<SocketAddr>,
-    pub tx: ControlTx,
+    pub tx: Option<ControlTx>,
 }
 
 impl Member {
@@ -49,10 +54,36 @@ impl Room {
     pub fn broadcast_except(&self, exclude_user_id: u32, msg: ServerMessage) {
         for (uid, member) in &self.members {
             if *uid != exclude_user_id {
-                let _ = member.tx.send(msg.clone());
+                if let Some(tx) = &member.tx {
+                    let _ = tx.send(msg.clone());
+                }
             }
         }
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct MemberSnapshot {
+    user_id: u32,
+    session_id: u64,
+    display_name: String,
+    is_owner: bool,
+    muted: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RoomSnapshot {
+    code: String,
+    owner_id: u32,
+    password_hash: Option<String>,
+    room_key: [u8; ROOM_KEY_LEN],
+    next_user_id: u32,
+    members: Vec<MemberSnapshot>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct StateSnapshot {
+    rooms: Vec<RoomSnapshot>,
 }
 
 #[derive(Debug, Clone)]
@@ -109,9 +140,73 @@ struct State {
     sessions: HashMap<u64, (String, u32)>,
 }
 
-#[derive(Clone, Default)]
+impl State {
+    fn to_snapshot(&self) -> StateSnapshot {
+        let mut rooms = Vec::with_capacity(self.rooms.len());
+        for (code, room) in &self.rooms {
+            let members = room
+                .members
+                .values()
+                .map(|m| MemberSnapshot {
+                    user_id: m.user_id,
+                    session_id: m.session_id,
+                    display_name: m.display_name.clone(),
+                    is_owner: m.is_owner,
+                    muted: m.muted,
+                })
+                .collect();
+            rooms.push(RoomSnapshot {
+                code: code.clone(),
+                owner_id: room.owner_id,
+                password_hash: room.password_hash.clone(),
+                room_key: room.room_key,
+                next_user_id: room.next_user_id,
+                members,
+            });
+        }
+        StateSnapshot { rooms }
+    }
+
+    fn from_snapshot(snap: StateSnapshot) -> Self {
+        let mut state = Self::default();
+        for r in snap.rooms {
+            let mut members = HashMap::new();
+            for m in r.members {
+                state.sessions.insert(m.session_id, (r.code.clone(), m.user_id));
+                members.insert(
+                    m.user_id,
+                    Member {
+                        user_id: m.user_id,
+                        session_id: m.session_id,
+                        display_name: m.display_name,
+                        is_owner: m.is_owner,
+                        muted: m.muted,
+                        udp_addr: None,
+                        tx: None,
+                    },
+                );
+            }
+            if !members.is_empty() {
+                state.rooms.insert(
+                    r.code,
+                    Room {
+                        owner_id: r.owner_id,
+                        password_hash: r.password_hash,
+                        room_key: r.room_key,
+                        next_user_id: r.next_user_id,
+                        members,
+                    },
+                );
+            }
+        }
+        state
+    }
+}
+
+#[derive(Clone)]
 pub struct RoomManager {
     inner: Arc<RwLock<State>>,
+    state_file: Option<PathBuf>,
 }
 
 fn sanitize_name(name: &str) -> String {
@@ -136,9 +231,66 @@ fn normalize_password(password: Option<String>) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
+fn write_snapshot_atomic(path: &Path, snap: &StateSnapshot) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    let data = serde_json::to_vec(snap)?;
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 impl RoomManager {
+    #[cfg(test)]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: Arc::new(RwLock::new(State::default())),
+            state_file: None,
+        }
+    }
+
+    /// Loads persisted rooms from disk if the snapshot file exists.
+    pub fn load_or_new(state_file: Option<PathBuf>) -> Self {
+        let initial = match state_file.as_deref() {
+            Some(path) if path.exists() => match std::fs::read(path) {
+                Ok(bytes) => match serde_json::from_slice::<StateSnapshot>(&bytes) {
+                    Ok(snap) => {
+                        let count = snap.rooms.len();
+                        info!("Restored {count} active room(s) from {}", path.display());
+                        State::from_snapshot(snap)
+                    }
+                    Err(e) => {
+                        warn!("Could not parse room snapshot: {e}");
+                        State::default()
+                    }
+                },
+                Err(e) => {
+                    warn!("Could not read room snapshot: {e}");
+                    State::default()
+                }
+            },
+            _ => State::default(),
+        };
+
+        Self {
+            inner: Arc::new(RwLock::new(initial)),
+            state_file,
+        }
+    }
+
+    /// Persists all currently active rooms atomically so restarts are seamless.
+    pub async fn save_snapshot(&self) {
+        let Some(ref path) = self.state_file else {
+            return;
+        };
+        let snap = self.inner.read().await.to_snapshot();
+        if let Err(e) = write_snapshot_atomic(path, &snap) {
+            warn!("Failed to persist room snapshot: {e}");
+        }
     }
 
     pub async fn create_room(
@@ -154,54 +306,59 @@ impl RoomManager {
         let has_password = password_hash.is_some();
         let display_name = sanitize_name(&display_name);
 
-        let mut state = self.inner.write().await;
-        if state.rooms.len() >= MAX_ROOMS {
-            return Err(RoomError::ServerBusy);
-        }
-        let mut code = generate_room_code();
-        while state.rooms.contains_key(&code) {
-            code = generate_room_code();
-        }
+        let res = {
+            let mut state = self.inner.write().await;
+            if state.rooms.len() >= MAX_ROOMS {
+                return Err(RoomError::ServerBusy);
+            }
+            let mut code = generate_room_code();
+            while state.rooms.contains_key(&code) {
+                code = generate_room_code();
+            }
 
-        let user_id = 1u32;
-        let mut session_id = generate_session_id();
-        while state.sessions.contains_key(&session_id) {
-            session_id = generate_session_id();
-        }
-        let room_key = generate_room_key();
+            let user_id = 1u32;
+            let mut session_id = generate_session_id();
+            while state.sessions.contains_key(&session_id) {
+                session_id = generate_session_id();
+            }
+            let room_key = generate_room_key();
 
-        let owner = Member {
-            user_id,
-            session_id,
-            display_name,
-            is_owner: true,
-            muted: false,
-            udp_addr: None,
-            tx,
+            let owner = Member {
+                user_id,
+                session_id,
+                display_name,
+                is_owner: true,
+                muted: false,
+                udp_addr: None,
+                tx: Some(tx),
+            };
+
+            let mut members = HashMap::new();
+            members.insert(user_id, owner);
+
+            let room = Room {
+                owner_id: user_id,
+                password_hash,
+                room_key,
+                next_user_id: 2,
+                members,
+            };
+            let peers = room.peers();
+            state.sessions.insert(session_id, (code.clone(), user_id));
+            state.rooms.insert(code.clone(), room);
+
+            JoinResult {
+                room_code: code,
+                user_id,
+                session_id,
+                room_key,
+                has_password,
+                peers,
+            }
         };
 
-        let mut members = HashMap::new();
-        members.insert(user_id, owner);
-
-        let room = Room {
-            owner_id: user_id,
-            password_hash,
-            room_key,
-            next_user_id: 2,
-            members,
-        };
-        let peers = room.peers();
-        state.sessions.insert(session_id, (code.clone(), user_id));
-        state.rooms.insert(code.clone(), room);
-
-        Ok(JoinResult {
-            room_code: code,
-            user_id,
-            session_id,
-            room_key,
-            has_password,
-            peers,
-        })
+        self.save_snapshot().await;
+        Ok(res)
     }
 
     pub async fn join_room(
@@ -215,46 +372,89 @@ impl RoomManager {
         let display_name = sanitize_name(&display_name);
         let password = normalize_password(password);
 
-        // Verify password before holding write lock if needed? Read first, then lock for write.
-        let mut state = self.inner.write().await;
-        let room = state.rooms.get(&code).ok_or(RoomError::NotFound)?;
-        if room.members.len() >= MAX_ROOM_USERS {
-            return Err(RoomError::Full);
-        }
-        if let Some(ref hash) = room.password_hash {
-            let supplied = password.as_deref().unwrap_or("");
-            if !verify_password(supplied, hash) {
-                return Err(RoomError::InvalidPassword);
+        let res = {
+            let mut state = self.inner.write().await;
+            let room = state.rooms.get(&code).ok_or(RoomError::NotFound)?;
+            if room.members.len() >= MAX_ROOM_USERS {
+                return Err(RoomError::Full);
             }
-        }
+            if let Some(ref hash) = room.password_hash {
+                let supplied = password.as_deref().unwrap_or("");
+                if !verify_password(supplied, hash) {
+                    return Err(RoomError::InvalidPassword);
+                }
+            }
 
-        let mut session_id = generate_session_id();
-        while state.sessions.contains_key(&session_id) {
-            session_id = generate_session_id();
-        }
+            let mut session_id = generate_session_id();
+            while state.sessions.contains_key(&session_id) {
+                session_id = generate_session_id();
+            }
 
-        let room = state.rooms.get_mut(&code).unwrap();
-        let user_id = room.next_user_id;
-        room.next_user_id += 1;
+            let room = state.rooms.get_mut(&code).unwrap();
+            let user_id = room.next_user_id;
+            room.next_user_id += 1;
 
-        let member = Member {
-            user_id,
-            session_id,
-            display_name,
-            is_owner: false,
-            muted: false,
-            udp_addr: None,
-            tx,
+            let member = Member {
+                user_id,
+                session_id,
+                display_name,
+                is_owner: false,
+                muted: false,
+                udp_addr: None,
+                tx: Some(tx),
+            };
+            let peer_info = member.peer_info();
+            room.broadcast_except(user_id, ServerMessage::PeerJoined { peer: peer_info });
+            room.members.insert(user_id, member);
+
+            let room_key = room.room_key;
+            let has_password = room.password_hash.is_some();
+            let peers = room.peers();
+            state.sessions.insert(session_id, (code.clone(), user_id));
+
+            JoinResult {
+                room_code: code,
+                user_id,
+                session_id,
+                room_key,
+                has_password,
+                peers,
+            }
         };
-        let peer_info = member.peer_info();
-        room.broadcast_except(user_id, ServerMessage::PeerJoined { peer: peer_info });
-        room.members.insert(user_id, member);
 
+        self.save_snapshot().await;
+        Ok(res)
+    }
+
+    /// Re-attaches an existing member session after a server restart or transient network drop.
+    pub async fn reconnect_room(
+        &self,
+        room_code: String,
+        session_id: u64,
+        display_name: String,
+        muted: bool,
+        tx: ControlTx,
+    ) -> Result<JoinResult, RoomError> {
+        let code = room_code.trim().to_uppercase();
+        let display_name = sanitize_name(&display_name);
+
+        let mut state = self.inner.write().await;
+        let Some((expected_code, user_id)) = state.sessions.get(&session_id).cloned() else {
+            return Err(RoomError::NotFound);
+        };
+        if expected_code != code {
+            return Err(RoomError::NotFound);
+        }
+        let room = state.rooms.get_mut(&code).ok_or(RoomError::NotFound)?;
+        let member = room.members.get_mut(&user_id).ok_or(RoomError::NotFound)?;
+        member.tx = Some(tx);
+        member.display_name = display_name;
+        member.muted = muted;
+        // UDP address will refresh automatically on the client's next KeepAlive/Audio frame.
+
+        let peers = room.peers();
         let room_key = room.room_key;
         let has_password = room.password_hash.is_some();
-        let peers = room.peers();
-        state.sessions.insert(session_id, (code.clone(), user_id));
-
         Ok(JoinResult {
             room_code: code,
             user_id,
@@ -265,36 +465,69 @@ impl RoomManager {
         })
     }
 
-    pub async fn leave_session(&self, session_id: u64) {
+    /// Marks a member's control socket as temporarily disconnected without evicting
+    /// them immediately (allows seamless reconnect across brief drops or restarts).
+    pub async fn detach_session(&self, session_id: u64) {
         let mut state = self.inner.write().await;
-        let Some((code, user_id)) = state.sessions.remove(&session_id) else {
+        let Some((code, user_id)) = state.sessions.get(&session_id).cloned() else {
             return;
         };
-
-        let is_owner = state
-            .rooms
-            .get(&code)
-            .map(|r| r.owner_id == user_id)
-            .unwrap_or(false);
-
-        if is_owner {
-            if let Some(room) = state.rooms.remove(&code) {
-                for (uid, member) in room.members {
-                    state.sessions.remove(&member.session_id);
-                    if uid != user_id {
-                        let _ = member.tx.send(ServerMessage::RoomClosed {
-                            reason: "Room owner left the room.".to_string(),
-                        });
-                    }
-                }
-            }
-        } else if let Some(room) = state.rooms.get_mut(&code) {
-            room.members.remove(&user_id);
-            room.broadcast_except(user_id, ServerMessage::PeerLeft { user_id });
-            if room.members.is_empty() {
-                state.rooms.remove(&code);
+        if let Some(room) = state.rooms.get_mut(&code) {
+            if let Some(member) = room.members.get_mut(&user_id) {
+                member.tx = None;
             }
         }
+    }
+
+    /// Returns true if the session is still detached (did not reconnect during grace window).
+    pub async fn is_session_detached(&self, session_id: u64) -> bool {
+        let state = self.inner.read().await;
+        let Some((code, user_id)) = state.sessions.get(&session_id) else {
+            return false;
+        };
+        state
+            .rooms
+            .get(code)
+            .and_then(|r| r.members.get(user_id))
+            .map(|m| m.tx.is_none())
+            .unwrap_or(false)
+    }
+
+    pub async fn leave_session(&self, session_id: u64) {
+        {
+            let mut state = self.inner.write().await;
+            let Some((code, user_id)) = state.sessions.remove(&session_id) else {
+                return;
+            };
+
+            let is_owner = state
+                .rooms
+                .get(&code)
+                .map(|r| r.owner_id == user_id)
+                .unwrap_or(false);
+
+            if is_owner {
+                if let Some(room) = state.rooms.remove(&code) {
+                    for (uid, member) in room.members {
+                        state.sessions.remove(&member.session_id);
+                        if uid != user_id {
+                            if let Some(tx) = member.tx {
+                                let _ = tx.send(ServerMessage::RoomClosed {
+                                    reason: "Room owner left the room.".to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            } else if let Some(room) = state.rooms.get_mut(&code) {
+                room.members.remove(&user_id);
+                room.broadcast_except(user_id, ServerMessage::PeerLeft { user_id });
+                if room.members.is_empty() {
+                    state.rooms.remove(&code);
+                }
+            }
+        }
+        self.save_snapshot().await;
     }
 
     pub async fn set_muted(&self, session_id: u64, muted: bool) {
@@ -319,7 +552,6 @@ impl RoomManager {
         src: SocketAddr,
         forward: bool,
     ) -> Option<Vec<SocketAddr>> {
-        // Fast path: check if UDP addr already matches under read lock
         if forward {
             let state = self.inner.read().await;
             let (code, expected_uid) = state.sessions.get(&session_id)?;
@@ -361,6 +593,7 @@ impl RoomManager {
         Some(targets)
     }
 
+    #[cfg(test)]
     pub async fn room_count(&self) -> usize {
         self.inner.read().await.rooms.len()
     }
@@ -380,7 +613,6 @@ mod tests {
             .unwrap();
         let code = created.room_code.clone();
 
-        // Wrong password rejected
         let (tx_bad, _) = mpsc::unbounded_channel();
         assert!(matches!(
             mgr.join_room(code.clone(), "Bad".into(), Some("nope".into()), tx_bad)
@@ -388,7 +620,6 @@ mod tests {
             Err(RoomError::InvalidPassword)
         ));
 
-        // Fill remaining 4 slots (total 5)
         let mut rx_list = Vec::new();
         let mut session_ids = Vec::new();
         for i in 2..=5 {
@@ -401,7 +632,6 @@ mod tests {
             session_ids.push(joined.session_id);
         }
 
-        // 6th user rejected
         let (tx6, _) = mpsc::unbounded_channel();
         assert!(matches!(
             mgr.join_room(code.clone(), "Sixth".into(), Some("1234".into()), tx6)
@@ -409,7 +639,6 @@ mod tests {
             Err(RoomError::Full)
         ));
 
-        // Leave 1 non-owner -> slot reopens
         mgr.leave_session(session_ids.pop().unwrap()).await;
         let (tx_new, _) = mpsc::unbounded_channel();
         assert!(mgr
@@ -417,8 +646,63 @@ mod tests {
             .await
             .is_ok());
 
-        // Owner leaves -> room closes
         mgr.leave_session(created.session_id).await;
         assert_eq!(mgr.room_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn persists_and_restores_room_across_restart() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "vox-rooms-test-{}.json",
+            generate_session_id()
+        ));
+
+        let mgr1 = RoomManager::load_or_new(Some(tmp_path.clone()));
+        let (tx1, _) = mpsc::unbounded_channel();
+        let created = mgr1
+            .create_room("Onur".into(), Some("pw".into()), tx1)
+            .await
+            .unwrap();
+        let (tx2, _) = mpsc::unbounded_channel();
+        let joined = mgr1
+            .join_room(created.room_code.clone(), "Ahmet".into(), Some("pw".into()), tx2)
+            .await
+            .unwrap();
+        mgr1.save_snapshot().await;
+        drop(mgr1);
+
+        // Simulate server restart with a brand new RoomManager loading snapshot.
+        let mgr2 = RoomManager::load_or_new(Some(tmp_path.clone()));
+        let (tx1_new, _) = mpsc::unbounded_channel();
+        let resumed1 = mgr2
+            .reconnect_room(
+                created.room_code.clone(),
+                created.session_id,
+                "Onur".into(),
+                false,
+                tx1_new,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed1.room_code, created.room_code);
+        assert_eq!(resumed1.user_id, created.user_id);
+        assert_eq!(resumed1.room_key, created.room_key);
+        assert_eq!(resumed1.peers.len(), 2);
+
+        let (tx2_new, _) = mpsc::unbounded_channel();
+        let resumed2 = mgr2
+            .reconnect_room(
+                created.room_code.clone(),
+                joined.session_id,
+                "Ahmet".into(),
+                true,
+                tx2_new,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed2.user_id, joined.user_id);
+        assert_eq!(resumed2.room_key, created.room_key);
+
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

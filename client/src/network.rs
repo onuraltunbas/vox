@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use tokio::io::{BufReader, BufWriter};
@@ -17,6 +18,10 @@ pub enum UiEvent {
         has_password: bool,
         peers: Vec<PeerInfo>,
     },
+    Reconnecting,
+    Reconnected {
+        peers: Vec<PeerInfo>,
+    },
     PeerJoined(PeerInfo),
     PeerLeft(u32),
     PeerMuted { user_id: u32, muted: bool },
@@ -28,6 +33,14 @@ pub enum UiEvent {
 pub enum NetCommand {
     Leave,
     SetMuted(bool),
+}
+
+#[derive(Clone)]
+struct SessionResume {
+    room_code: String,
+    session_id: u64,
+    display_name: String,
+    muted: bool,
 }
 
 pub struct ActiveConnection {
@@ -47,6 +60,7 @@ impl ActiveConnection {
         Self::spawn_connect(
             rt,
             server_addr,
+            display_name.clone(),
             ClientMessage::CreateRoom {
                 display_name,
                 password,
@@ -66,6 +80,7 @@ impl ActiveConnection {
         Self::spawn_connect(
             rt,
             server_addr,
+            display_name.clone(),
             ClientMessage::JoinRoom {
                 room_code,
                 display_name,
@@ -78,6 +93,7 @@ impl ActiveConnection {
     fn spawn_connect(
         rt: &tokio::runtime::Runtime,
         server_addr: String,
+        display_name: String,
         initial_msg: ClientMessage,
         audio_shared: Arc<AudioSharedState>,
     ) -> Self {
@@ -86,128 +102,196 @@ impl ActiveConnection {
         let handle = rt.handle().clone();
 
         rt.spawn(async move {
-            let resolved: SocketAddr = match lookup_host(&server_addr).await {
-                Ok(mut addrs) => match addrs.next() {
-                    Some(a) => a,
-                    None => {
+            let mut next_msg = initial_msg;
+            let mut resume_state: Option<SessionResume> = None;
+            let mut _voice_guard: Option<VoiceEngine> = None;
+            let mut reconnect_attempts = 0u32;
+            const MAX_RECONNECT_ATTEMPTS: u32 = 30;
+
+            'outer: loop {
+                let resolved: SocketAddr = match lookup_host(&server_addr).await {
+                    Ok(mut addrs) => match addrs.next() {
+                        Some(a) => a,
+                        None => {
+                            if resume_state.is_some() && reconnect_attempts < MAX_RECONNECT_ATTEMPTS
+                            {
+                                reconnect_attempts += 1;
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                                continue 'outer;
+                            }
+                            let _ = event_tx.send(UiEvent::Error(
+                                "Sunucuya bağlanılamadı. İnternet bağlantını kontrol et.".into(),
+                            ));
+                            return;
+                        }
+                    },
+                    Err(_) => {
+                        if resume_state.is_some() && reconnect_attempts < MAX_RECONNECT_ATTEMPTS {
+                            reconnect_attempts += 1;
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            continue 'outer;
+                        }
                         let _ = event_tx.send(UiEvent::Error(
                             "Sunucuya bağlanılamadı. İnternet bağlantını kontrol et.".into(),
                         ));
                         return;
                     }
-                },
-                Err(_) => {
-                    let _ = event_tx.send(UiEvent::Error(
-                        "Sunucuya bağlanılamadı. İnternet bağlantını kontrol et.".into(),
-                    ));
-                    return;
-                }
-            };
+                };
 
-            let stream = match TcpStream::connect(resolved).await {
-                Ok(s) => s,
-                Err(_) => {
-                    let _ = event_tx.send(UiEvent::Error(
-                        "Sunucuya bağlanılamadı. Lütfen biraz sonra tekrar dene.".into(),
-                    ));
-                    return;
-                }
-            };
-            let _ = stream.set_nodelay(true);
-            let (read_half, write_half) = stream.into_split();
-            let mut reader = BufReader::new(read_half);
-            let mut writer = BufWriter::new(write_half);
-
-            if let Err(e) = write_frame(&mut writer, &initial_msg).await {
-                let _ = event_tx.send(UiEvent::Error(format!("İstek gönderilemedi: {e}")));
-                return;
-            }
-
-            let mut _voice_guard: Option<VoiceEngine> = None;
-            let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(25));
-            heartbeat.tick().await;
-
-            loop {
-                tokio::select! {
-                    _ = heartbeat.tick() => {
-                        if write_frame(&mut writer, &ClientMessage::Ping).await.is_err() {
-                            let _ = event_tx.send(UiEvent::Disconnected("Bağlantı kesildi.".into()));
-                            break;
+                let stream = match TcpStream::connect(resolved).await {
+                    Ok(s) => s,
+                    Err(_) => {
+                        if resume_state.is_some() && reconnect_attempts < MAX_RECONNECT_ATTEMPTS {
+                            reconnect_attempts += 1;
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            continue 'outer;
                         }
+                        let _ = event_tx.send(UiEvent::Error(
+                            "Sunucuya bağlanılamadı. Lütfen biraz sonra tekrar dene.".into(),
+                        ));
+                        return;
                     }
-                    cmd = cmd_rx.recv() => {
-                        match cmd {
-                            Some(NetCommand::Leave) | None => {
-                                let _ = write_frame(&mut writer, &ClientMessage::LeaveRoom).await;
+                };
+                let _ = stream.set_nodelay(true);
+                let (read_half, write_half) = stream.into_split();
+                let mut reader = BufReader::new(read_half);
+                let mut writer = BufWriter::new(write_half);
+
+                if write_frame(&mut writer, &next_msg).await.is_err() {
+                    if resume_state.is_some() && reconnect_attempts < MAX_RECONNECT_ATTEMPTS {
+                        reconnect_attempts += 1;
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        continue 'outer;
+                    }
+                    let _ = event_tx.send(UiEvent::Error("İstek gönderilemedi.".into()));
+                    return;
+                }
+
+                let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
+                heartbeat.tick().await;
+                let drop_for_reconnect: bool;
+
+                loop {
+                    tokio::select! {
+                        _ = heartbeat.tick() => {
+                            if write_frame(&mut writer, &ClientMessage::Ping).await.is_err() {
+                                drop_for_reconnect = true;
                                 break;
                             }
-                            Some(NetCommand::SetMuted(muted)) => {
-                                let _ = write_frame(&mut writer, &ClientMessage::SetMuted { muted }).await;
+                        }
+                        cmd = cmd_rx.recv() => {
+                            match cmd {
+                                Some(NetCommand::Leave) | None => {
+                                    let _ = write_frame(&mut writer, &ClientMessage::LeaveRoom).await;
+                                    break 'outer;
+                                }
+                                Some(NetCommand::SetMuted(muted)) => {
+                                    if let Some(ref mut r) = resume_state {
+                                        r.muted = muted;
+                                    }
+                                    let _ = write_frame(&mut writer, &ClientMessage::SetMuted { muted }).await;
+                                }
                             }
                         }
-                    }
-                    incoming = read_frame::<_, ServerMessage>(&mut reader) => {
-                        match incoming {
-                            Ok(Some(msg)) => match msg {
-                                ServerMessage::RoomCreated {
-                                    room_code, user_id, session_id, udp_port, room_key, has_password, peers
-                                } | ServerMessage::RoomJoined {
-                                    room_code, user_id, session_id, udp_port, room_key, has_password, peers
-                                } => {
-                                    let udp_target = SocketAddr::new(resolved.ip(), udp_port);
-                                    let bind_addr = if udp_target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
-                                    if let Ok(udp_sock) = UdpSocket::bind(bind_addr).await {
-                                        match VoiceEngine::start(
-                                            Arc::new(udp_sock),
-                                            udp_target,
-                                            session_id,
-                                            user_id,
-                                            room_key,
-                                            audio_shared.clone(),
-                                            handle.clone(),
-                                        ) {
-                                            Ok(engine) => _voice_guard = Some(engine),
-                                            Err(e) => {
-                                                let _ = event_tx.send(UiEvent::Error(format!("Ses motoru hatası: {e}")));
+                        incoming = read_frame::<_, ServerMessage>(&mut reader) => {
+                            match incoming {
+                                Ok(Some(msg)) => match msg {
+                                    ServerMessage::RoomCreated {
+                                        room_code, user_id, session_id, udp_port, room_key, has_password, peers
+                                    } | ServerMessage::RoomJoined {
+                                        room_code, user_id, session_id, udp_port, room_key, has_password, peers
+                                    } => {
+                                        let is_reconnect = resume_state.is_some();
+                                        reconnect_attempts = 0;
+
+                                        // Keep existing voice engine running seamlessly across reconnects.
+                                        if !is_reconnect || _voice_guard.is_none() {
+                                            let udp_target = SocketAddr::new(resolved.ip(), udp_port);
+                                            let bind_addr = if udp_target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+                                            if let Ok(udp_sock) = UdpSocket::bind(bind_addr).await {
+                                                match VoiceEngine::start(
+                                                    Arc::new(udp_sock),
+                                                    udp_target,
+                                                    session_id,
+                                                    user_id,
+                                                    room_key,
+                                                    audio_shared.clone(),
+                                                    handle.clone(),
+                                                ) {
+                                                    Ok(engine) => _voice_guard = Some(engine),
+                                                    Err(e) => {
+                                                        let _ = event_tx.send(UiEvent::Error(format!("Ses motoru hatası: {e}")));
+                                                    }
+                                                }
                                             }
                                         }
+
+                                        let muted = resume_state.as_ref().map(|r| r.muted).unwrap_or(false);
+                                        resume_state = Some(SessionResume {
+                                            room_code: room_code.clone(),
+                                            session_id,
+                                            display_name: display_name.clone(),
+                                            muted,
+                                        });
+
+                                        if is_reconnect {
+                                            let _ = event_tx.send(UiEvent::Reconnected { peers });
+                                        } else {
+                                            let _ = event_tx.send(UiEvent::Joined {
+                                                room_code,
+                                                self_user_id: user_id,
+                                                has_password,
+                                                peers,
+                                            });
+                                        }
                                     }
-                                    let _ = event_tx.send(UiEvent::Joined {
-                                        room_code,
-                                        self_user_id: user_id,
-                                        has_password,
-                                        peers,
-                                    });
-                                }
-                                ServerMessage::PeerJoined { peer } => {
-                                    let _ = event_tx.send(UiEvent::PeerJoined(peer));
-                                }
-                                ServerMessage::PeerLeft { user_id } => {
-                                    let _ = event_tx.send(UiEvent::PeerLeft(user_id));
-                                }
-                                ServerMessage::PeerMuted { user_id, muted } => {
-                                    let _ = event_tx.send(UiEvent::PeerMuted { user_id, muted });
-                                }
-                                ServerMessage::RoomClosed { reason } => {
-                                    let _ = event_tx.send(UiEvent::RoomClosed(reason));
+                                    ServerMessage::PeerJoined { peer } => {
+                                        let _ = event_tx.send(UiEvent::PeerJoined(peer));
+                                    }
+                                    ServerMessage::PeerLeft { user_id } => {
+                                        let _ = event_tx.send(UiEvent::PeerLeft(user_id));
+                                    }
+                                    ServerMessage::PeerMuted { user_id, muted } => {
+                                        let _ = event_tx.send(UiEvent::PeerMuted { user_id, muted });
+                                    }
+                                    ServerMessage::RoomClosed { reason } => {
+                                        let _ = event_tx.send(UiEvent::RoomClosed(reason));
+                                        break 'outer;
+                                    }
+                                    ServerMessage::Error { message, .. } => {
+                                        let _ = event_tx.send(UiEvent::Error(message));
+                                        break 'outer;
+                                    }
+                                    ServerMessage::Pong => {}
+                                },
+                                Ok(None) | Err(_) => {
+                                    drop_for_reconnect = true;
                                     break;
                                 }
-                                ServerMessage::Error { message, .. } => {
-                                    let _ = event_tx.send(UiEvent::Error(message));
-                                    break;
-                                }
-                                ServerMessage::Pong => {}
-                            },
-                            Ok(None) => {
-                                let _ = event_tx.send(UiEvent::Disconnected("Sunucu bağlantıyı kapattı.".into()));
-                                break;
-                            }
-                            Err(e) => {
-                                let _ = event_tx.send(UiEvent::Disconnected(format!("Bağlantı kesildi: {e}")));
-                                break;
                             }
                         }
                     }
+                }
+
+                if drop_for_reconnect {
+                    if let Some(ref r) = resume_state {
+                        let _ = event_tx.send(UiEvent::Reconnecting);
+                        next_msg = ClientMessage::ReconnectRoom {
+                            room_code: r.room_code.clone(),
+                            session_id: r.session_id,
+                            display_name: r.display_name.clone(),
+                            muted: r.muted,
+                        };
+                        reconnect_attempts += 1;
+                        if reconnect_attempts <= MAX_RECONNECT_ATTEMPTS {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            continue 'outer;
+                        }
+                    }
+                    let _ = event_tx.send(UiEvent::Disconnected(
+                        "Sunucu bağlantısı kesildi.".into(),
+                    ));
+                    break 'outer;
                 }
             }
         });

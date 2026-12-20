@@ -5,6 +5,7 @@ mod router;
 mod security;
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -29,6 +30,31 @@ struct Args {
     /// UDP port advertised to clients (defaults to udp_bind port).
     #[arg(long, env = "VOX_ADVERTISED_UDP_PORT")]
     advertised_udp_port: Option<u16>,
+
+    /// Path to persistent room state snapshot (preserves active rooms across restarts).
+    #[arg(long, env = "VOX_STATE_FILE", default_value = "/var/lib/vox/rooms-state.json")]
+    state_file: PathBuf,
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install SIGTERM handler");
+        sig.recv().await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 #[tokio::main]
@@ -45,18 +71,19 @@ async fn main() -> Result<()> {
 
     let tcp_listener = TcpListener::bind(args.control_bind).await?;
     let udp_socket = Arc::new(UdpSocket::bind(args.udp_bind).await?);
-    let rooms = RoomManager::new();
+    let rooms = RoomManager::load_or_new(Some(args.state_file));
 
     let router_handle = tokio::spawn(router::run_udp_router(udp_socket, rooms.clone()));
     let control_handle = tokio::spawn(control::run_control_server(
         tcp_listener,
-        rooms,
+        rooms.clone(),
         advertised_udp_port,
     ));
 
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => {
-            info!("Shutting down VOX server...");
+        _ = shutdown_signal() => {
+            info!("Shutting down VOX server (saving active rooms for seamless restart)...");
+            rooms.save_snapshot().await;
         }
         _ = router_handle => {}
         _ = control_handle => {}
