@@ -1,4 +1,4 @@
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
@@ -7,6 +7,7 @@ use vox_shared::{PeerInfo, MAX_ROOM_USERS};
 use crate::audio::engine::AudioSharedState;
 use crate::network::{ActiveConnection, UiEvent};
 use crate::settings::AppSettings;
+use crate::update::{open_in_browser, spawn_update_check, UpdateInfo, CURRENT_VERSION};
 
 enum Screen {
     Home,
@@ -30,12 +31,16 @@ pub struct VoxApp {
     password: String,
     status_error: Option<String>,
     self_muted: bool,
+    available_update: Arc<Mutex<Option<UpdateInfo>>>,
+    update_dismissed: bool,
 }
 
 impl VoxApp {
     pub fn new(rt: tokio::runtime::Runtime) -> Self {
         let settings = AppSettings::load();
         let audio = Arc::new(AudioSharedState::new(settings.master_volume));
+        let available_update = Arc::new(Mutex::new(None));
+        spawn_update_check(available_update.clone());
         Self {
             rt,
             settings,
@@ -46,6 +51,8 @@ impl VoxApp {
             password: String::new(),
             status_error: None,
             self_muted: false,
+            available_update,
+            update_dismissed: false,
         }
     }
 
@@ -146,6 +153,45 @@ impl eframe::App for VoxApp {
             .frame(panel_frame)
             .show(ctx, |ui| {
                 ui.visuals_mut().override_text_color = Some(egui::Color32::from_rgb(235, 238, 245));
+
+                if !self.update_dismissed {
+                    let update_info = self
+                        .available_update
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone());
+                    if let Some(info) = update_info {
+                        egui::Frame::default()
+                            .fill(egui::Color32::from_rgb(28, 56, 42))
+                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(62, 168, 110)))
+                            .rounding(egui::Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Yeni sürüm var: v{} (mevcut: v{})",
+                                            info.version, CURRENT_VERSION
+                                        ))
+                                        .size(12.5)
+                                        .strong(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Kapat").clicked() {
+                                                self.update_dismissed = true;
+                                            }
+                                            if ui.small_button("İndir").clicked() {
+                                                open_in_browser(&info.url);
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(10.0);
+                    }
+                }
 
                 match &mut self.screen {
                     Screen::Home => {
