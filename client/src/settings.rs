@@ -5,11 +5,21 @@ use std::path::PathBuf;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub display_name: String,
     pub master_volume: f32,
     pub peer_volumes: HashMap<String, f32>,
+    #[serde(default = "default_true")]
+    pub ai_denoise: bool,
+    #[serde(default)]
+    pub input_device: Option<String>,
+    #[serde(default)]
+    pub output_device: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -18,6 +28,9 @@ impl Default for AppSettings {
             display_name: "Guest".to_string(),
             master_volume: 1.0,
             peer_volumes: HashMap::new(),
+            ai_denoise: true,
+            input_device: None,
+            output_device: None,
         }
     }
 }
@@ -60,6 +73,5 @@ pub fn resolve_server_addr() -> String {
             return trimmed.to_string();
         }
     }
-    // Uses domain name instead of raw IP literal.
     concat!("getvox", ".duckdns.org", ":40001").to_string()
 }

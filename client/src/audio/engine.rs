@@ -21,14 +21,31 @@ use vox_shared::{
     VoiceHeader, VoicePacketType,
 };
 
+use super::dsp::VoiceProcessor;
 use super::jitter::{JitterBuffer, PopResult};
 use super::mixer::{mix_frames, rms_level};
 
+/// Lists available OS input (microphone) and output (speaker/headset) device names.
+pub fn list_audio_devices() -> (Vec<String>, Vec<String>) {
+    let host = cpal::default_host();
+    let inputs = host
+        .input_devices()
+        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default();
+    let outputs = host
+        .output_devices()
+        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default();
+    (inputs, outputs)
+}
+
 /// Shared audio control & telemetry state read by the UI at 60 fps with zero locks
 /// inside heavy DSP loops.
-#[derive(Default)]
 pub struct AudioSharedState {
     pub self_muted: AtomicBool,
+    pub ai_denoise: AtomicBool,
+    pub input_device: Mutex<Option<String>>,
+    pub output_device: Mutex<Option<String>>,
     pub peer_gains: Mutex<HashMap<u32, f32>>,
     pub peer_mutes: Mutex<HashMap<u32, bool>>,
     pub master_gain: Mutex<f32>,
@@ -40,10 +57,22 @@ impl AudioSharedState {
     pub fn new(master_gain: f32) -> Self {
         Self {
             self_muted: AtomicBool::new(false),
+            ai_denoise: AtomicBool::new(true),
+            input_device: Mutex::new(None),
+            output_device: Mutex::new(None),
             peer_gains: Mutex::new(HashMap::new()),
             peer_mutes: Mutex::new(HashMap::new()),
             master_gain: Mutex::new(master_gain),
             last_spoke: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn set_devices(&self, input: Option<String>, output: Option<String>) {
+        if let Ok(mut i) = self.input_device.lock() {
+            *i = input;
+        }
+        if let Ok(mut o) = self.output_device.lock() {
+            *o = output;
         }
     }
 
@@ -169,12 +198,23 @@ impl VoiceEngine {
         // --- Thread 0: Dedicated CPAL Audio Device Owner (keeps !Send streams off Tokio) ---
         let device_thread = {
             let stop = stop.clone();
+            let preferred_in = shared.input_device.lock().ok().and_then(|g| g.clone());
+            let preferred_out = shared.output_device.lock().ok().and_then(|g| g.clone());
             std::thread::Builder::new()
                 .name("vox-cpal".into())
                 .spawn(move || {
                     let host = cpal::default_host();
 
-                    let input_stream = match host.default_input_device() {
+                    let selected_in = preferred_in
+                        .as_deref()
+                        .and_then(|name| {
+                            host.input_devices()
+                                .ok()
+                                .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(name)))
+                        })
+                        .or_else(|| host.default_input_device());
+
+                    let input_stream = match selected_in {
                         Some(device) => match start_input_stream(&device, cap_tx) {
                             Ok(stream) => {
                                 let _ = stream.play();
@@ -191,7 +231,16 @@ impl VoiceEngine {
                         }
                     };
 
-                    let output_stream = match host.default_output_device() {
+                    let selected_out = preferred_out
+                        .as_deref()
+                        .and_then(|name| {
+                            host.output_devices()
+                                .ok()
+                                .and_then(|mut it| it.find(|d| d.name().ok().as_deref() == Some(name)))
+                        })
+                        .or_else(|| host.default_output_device());
+
+                    let output_stream = match selected_out {
                         Some(device) => match start_output_stream(&device, play_rx) {
                             Ok(stream) => {
                                 let _ = stream.play();
@@ -307,24 +356,24 @@ impl VoiceEngine {
                         }
                     };
 
+                    let mut processor = VoiceProcessor::new();
                     let mut out_buf = [0u8; 512];
                     let mut seq = 0u32;
                     let mut ts = 0u32;
 
                     while !stop.load(Ordering::Relaxed) {
-                        let Ok(frame) = cap_rx.recv_timeout(Duration::from_millis(100)) else {
+                        let Ok(mut frame) = cap_rx.recv_timeout(Duration::from_millis(100)) else {
                             continue;
                         };
                         if shared.self_muted.load(Ordering::Relaxed) {
                             continue;
                         }
-                        let rms = rms_level(&frame);
-                        let speaking = rms > 0.015;
+                        let ai_on = shared.ai_denoise.load(Ordering::Relaxed);
+                        let (should_send, speaking, _rms) = processor.process(&mut frame, ai_on);
                         if speaking {
                             shared.mark_speaking(user_id);
                         }
-                        // Basic noise gate so silent idle mics don't waste bandwidth.
-                        if rms < 0.002 {
+                        if !should_send {
                             continue;
                         }
                         match encoder.encode_float(&frame, &mut out_buf) {

@@ -4,7 +4,7 @@ use std::time::Duration;
 use eframe::egui;
 use vox_shared::{PeerInfo, MAX_ROOM_USERS};
 
-use crate::audio::engine::AudioSharedState;
+use crate::audio::engine::{list_audio_devices, AudioSharedState};
 use crate::network::{ActiveConnection, UiEvent};
 use crate::settings::{resolve_server_addr, AppSettings};
 use crate::update::{open_in_browser, spawn_update_check, UpdateInfo, CURRENT_VERSION};
@@ -34,12 +34,17 @@ pub struct VoxApp {
     self_muted: bool,
     available_update: Arc<Mutex<Option<UpdateInfo>>>,
     update_dismissed: bool,
+    input_devices: Vec<String>,
+    output_devices: Vec<String>,
 }
 
 impl VoxApp {
     pub fn new(rt: tokio::runtime::Runtime) -> Self {
         let settings = AppSettings::load();
         let audio = Arc::new(AudioSharedState::new(settings.master_volume));
+        audio.ai_denoise.store(settings.ai_denoise, Ordering::Relaxed);
+        audio.set_devices(settings.input_device.clone(), settings.output_device.clone());
+        let (input_devices, output_devices) = list_audio_devices();
         let available_update = Arc::new(Mutex::new(None));
         spawn_update_check(available_update.clone());
         Self {
@@ -54,6 +59,8 @@ impl VoxApp {
             self_muted: false,
             available_update,
             update_dismissed: false,
+            input_devices,
+            output_devices,
         }
     }
 
@@ -304,9 +311,89 @@ impl eframe::App for VoxApp {
                         });
 
                         if let Some(err) = &self.status_error {
-                            ui.add_space(14.0);
+                            ui.add_space(10.0);
                             ui.colored_label(egui::Color32::from_rgb(245, 110, 110), err);
                         }
+
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        if ui
+                            .checkbox(&mut self.settings.ai_denoise, "AI Gürültü Engelleme (RNNoise)")
+                            .changed()
+                        {
+                            self.audio
+                                .ai_denoise
+                                .store(self.settings.ai_denoise, Ordering::Relaxed);
+                            self.settings.save();
+                        }
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Mikrofon");
+                            let cur_in = self
+                                .settings
+                                .input_device
+                                .as_deref()
+                                .unwrap_or("Varsayılan");
+                            egui::ComboBox::from_id_salt("in_dev")
+                                .selected_text(cur_in)
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(self.settings.input_device.is_none(), "Varsayılan")
+                                        .clicked()
+                                    {
+                                        self.settings.input_device = None;
+                                        self.audio.set_devices(None, self.settings.output_device.clone());
+                                        self.settings.save();
+                                    }
+                                    for name in &self.input_devices {
+                                        let selected = self.settings.input_device.as_deref() == Some(name.as_str());
+                                        if ui.selectable_label(selected, name).clicked() {
+                                            self.settings.input_device = Some(name.clone());
+                                            self.audio.set_devices(
+                                                self.settings.input_device.clone(),
+                                                self.settings.output_device.clone(),
+                                            );
+                                            self.settings.save();
+                                        }
+                                    }
+                                });
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label("Kulaklık");
+                            let cur_out = self
+                                .settings
+                                .output_device
+                                .as_deref()
+                                .unwrap_or("Varsayılan");
+                            egui::ComboBox::from_id_salt("out_dev")
+                                .selected_text(cur_out)
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(self.settings.output_device.is_none(), "Varsayılan")
+                                        .clicked()
+                                    {
+                                        self.settings.output_device = None;
+                                        self.audio.set_devices(self.settings.input_device.clone(), None);
+                                        self.settings.save();
+                                    }
+                                    for name in &self.output_devices {
+                                        let selected = self.settings.output_device.as_deref() == Some(name.as_str());
+                                        if ui.selectable_label(selected, name).clicked() {
+                                            self.settings.output_device = Some(name.clone());
+                                            self.audio.set_devices(
+                                                self.settings.input_device.clone(),
+                                                self.settings.output_device.clone(),
+                                            );
+                                            self.settings.save();
+                                        }
+                                    }
+                                });
+                        });
                     }
 
                     Screen::Connecting => {
@@ -481,6 +568,16 @@ impl eframe::App for VoxApp {
                                 self.settings.save();
                             }
                         });
+
+                        if ui
+                            .checkbox(&mut self.settings.ai_denoise, "AI Gürültü Engelleme")
+                            .changed()
+                        {
+                            self.audio
+                                .ai_denoise
+                                .store(self.settings.ai_denoise, Ordering::Relaxed);
+                            self.settings.save();
+                        }
 
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
