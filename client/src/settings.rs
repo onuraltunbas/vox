@@ -19,6 +19,8 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub echo_suppression: bool,
     #[serde(default)]
+    pub push_to_talk: bool,
+    #[serde(default)]
     pub input_device: Option<String>,
     #[serde(default)]
     pub output_device: Option<String>,
@@ -32,6 +34,7 @@ impl Default for AppSettings {
             peer_volumes: HashMap::new(),
             ai_denoise: true,
             echo_suppression: true,
+            push_to_talk: false,
             input_device: None,
             output_device: None,
         }

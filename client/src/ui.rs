@@ -40,7 +40,7 @@ pub struct VoxApp {
 }
 
 impl VoxApp {
-    pub fn new(rt: tokio::runtime::Runtime) -> Self {
+    pub fn new(rt: tokio::runtime::Runtime, initial_invite: Option<String>) -> Self {
         let settings = AppSettings::load();
         let audio = Arc::new(AudioSharedState::new(settings.master_volume));
         audio.ai_denoise.store(settings.ai_denoise, Ordering::Relaxed);
@@ -57,7 +57,7 @@ impl VoxApp {
             audio,
             conn: None,
             screen: Screen::Home,
-            join_code: String::new(),
+            join_code: initial_invite.unwrap_or_default(),
             password: String::new(),
             status_error: None,
             self_muted: false,
@@ -456,6 +456,10 @@ impl eframe::App for VoxApp {
                                     ui.output_mut(|o| o.copied_text = code_copy.clone());
                                     *copied = true;
                                 }
+                                if ui.button("Davet Linki").clicked() {
+                                    ui.output_mut(|o| o.copied_text = format!("vox://{code_copy}"));
+                                    *copied = true;
+                                }
                                 ui.label(
                                     egui::RichText::new(format!(
                                         "{}{}",
@@ -611,6 +615,28 @@ impl eframe::App for VoxApp {
                                 self.settings.save();
                             }
                         });
+                        if ui
+                            .checkbox(&mut self.settings.push_to_talk, "Bas-Konuş (Boşluk tuşu)")
+                            .changed()
+                        {
+                            self.settings.save();
+                        }
+
+                        // Keyboard shortcuts inside room: M = toggle mute, Space = push-to-talk.
+                        if self.settings.push_to_talk {
+                            let held = ui.input(|i| i.key_down(egui::Key::Space));
+                            let want_muted = !held;
+                            if self.audio.self_muted.load(Ordering::Relaxed) != want_muted {
+                                self.audio.self_muted.store(want_muted, Ordering::Relaxed);
+                            }
+                        } else if ui.input(|i| i.key_pressed(egui::Key::M)) {
+                            self.self_muted = !self.self_muted;
+                            self.audio.self_muted.store(self.self_muted, Ordering::Relaxed);
+                            if let Some(conn) = &self.conn {
+                                conn.set_muted(self.self_muted);
+                            }
+                        }
+
                         ui.add_space(4.0);
                         ui.add(
                             egui::ProgressBar::new(self.audio.self_level())

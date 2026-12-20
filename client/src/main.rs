@@ -20,6 +20,10 @@ struct Args {
     #[arg(long)]
     cli: bool,
 
+    /// Optional invite link (e.g. `vox://A7K92P`) to pre-fill the room code on startup.
+    #[arg(value_name = "INVITE")]
+    invite: Option<String>,
+
     #[command(subcommand)]
     command: Option<CliCommand>,
 }
@@ -71,14 +75,30 @@ fn main() -> Result<()> {
         ..Default::default()
     };
 
+    let initial_invite = args.invite.as_deref().and_then(parse_invite_code);
+
     eframe::run_native(
         "VOX",
         options,
-        Box::new(move |_cc| Ok(Box::new(ui::VoxApp::new(rt)))),
+        Box::new(move |_cc| Ok(Box::new(ui::VoxApp::new(rt, initial_invite)))),
     )
     .map_err(|e| anyhow::anyhow!("UI error: {e}"))?;
 
     Ok(())
+}
+
+fn parse_invite_code(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("vox://")
+        .or_else(|| raw.trim().strip_prefix("VOX://"))
+        .unwrap_or_else(|| raw.trim())
+        .trim_matches('/');
+    if trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Some(trimmed.to_uppercase())
+    } else {
+        None
+    }
 }
 
 fn run_cli(rt: tokio::runtime::Runtime, command: Option<CliCommand>) -> Result<()> {
