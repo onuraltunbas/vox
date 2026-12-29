@@ -1,9 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="tr">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VOX Web</title>
+  <meta name="description" content="VOX Tarayıcı İstemcisi — Hesap gerektirmeden 6 karakterli oda koduyla anında 5 kişilik sesli odaya katılın.">
+  <title>VOX — Tarayıcı İstemcisi</title>
   <style>
     :root {
       --bg: #111318;
@@ -30,7 +31,7 @@
     }
     .panel {
       width: 100%;
-      max-width: 400px;
+      max-width: 410px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -47,6 +48,7 @@
       line-height: 1.45;
     }
     .notice a { color: var(--accent); font-weight: 600; text-decoration: none; }
+    .notice a:hover { text-decoration: underline; }
     h1 { color: var(--accent); font-size: 1.9rem; letter-spacing: 0.06em; text-align: center; }
     .sub { color: var(--muted); font-size: 0.88rem; text-align: center; margin-bottom: 18px; }
     label { display: block; font-size: 0.86rem; color: var(--muted); margin: 10px 0 4px; }
@@ -58,6 +60,10 @@
       background: var(--bg);
       color: var(--text);
       font-size: 0.95rem;
+    }
+    input:focus-visible, button:focus-visible, a:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
     button {
       width: 100%;
@@ -72,7 +78,8 @@
     }
     button.primary { background: var(--accent-dark); border-color: var(--accent-dark); color: #fff; }
     button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
-    button:hover { opacity: 0.9; }
+    button:hover:not(:disabled) { opacity: 0.9; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
     .row { display: flex; gap: 8px; align-items: center; }
     .row button { margin-top: 0; width: auto; white-space: nowrap; }
     .sep { border-top: 1px solid var(--border); margin: 18px 0; }
@@ -81,6 +88,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 10px;
       background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -88,7 +96,21 @@
       margin-bottom: 6px;
       font-size: 0.92rem;
     }
+    .peer-name {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .peer-name-txt {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .dot {
+      flex-shrink: 0;
       display: inline-block;
       width: 9px;
       height: 9px;
@@ -101,33 +123,34 @@
     .hidden { display: none; }
     .room-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
     .code { font-weight: 700; font-size: 1.15rem; letter-spacing: 0.08em; }
-    .meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between; }
+    .meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between; gap: 8px; }
     .back { display: block; text-align: center; margin-top: 14px; font-size: 0.82rem; color: var(--muted); text-decoration: none; }
+    .back:hover { color: var(--accent); }
   </style>
 </head>
 <body>
   <div class="panel">
     <div class="notice">
-      Browser mode is for quick access. For the lowest latency, 48 kHz Opus audio, and AI noise suppression,
-      <a href="/">download the desktop app (Windows / Linux)</a>.
+      Tarayıcı modu hızlı erişim içindir. En düşük gecikme, 48 kHz Opus ses ve AI gürültü engelleme için
+      <a href="/">masaüstü uygulamasını (Windows / Linux) indirin</a>.
     </div>
 
     <div id="homeView">
       <h1>VOX</h1>
-      <p class="sub">5-person voice rooms (Web)</p>
-      <label for="nameInput">Display name</label>
-      <input id="nameInput" maxlength="24" placeholder="Alex" value="Guest">
-      <label for="pwInput">Room password (optional)</label>
-      <input id="pwInput" type="password" placeholder="Leave blank for open room">
-      <button class="primary" id="createBtn">CREATE ROOM</button>
+      <p class="sub">Hesapsız 5 kişilik sesli oda (Web)</p>
+      <label for="nameInput">Görünen adın</label>
+      <input id="nameInput" maxlength="24" placeholder="Örn: Onur" value="Misafir" autocomplete="nickname">
+      <label for="pwInput">Oda parolası (isteğe bağlı)</label>
+      <input id="pwInput" type="password" placeholder="Açık oda için boş bırak" autocomplete="off">
+      <button class="primary" id="createBtn">ODA OLUŞTUR</button>
 
       <div class="sep"></div>
-      <label for="codeInput">Join with room code</label>
+      <label for="codeInput">Oda kodu ile katıl</label>
       <div class="row">
-        <input id="codeInput" maxlength="6" placeholder="A7K92P" style="text-transform:uppercase;">
-        <button id="joinBtn">JOIN</button>
+        <input id="codeInput" maxlength="6" placeholder="A7K92P" style="text-transform:uppercase;" autocomplete="off">
+        <button id="joinBtn">KATIL</button>
       </div>
-      <div id="errorText" class="err hidden"></div>
+      <div id="errorText" class="err hidden" role="alert" aria-live="polite"></div>
     </div>
 
     <div id="roomView" class="hidden">
@@ -135,30 +158,37 @@
         <span style="color:var(--accent);font-weight:700;font-size:1.2rem;">VOX</span>
         <div class="row">
           <span class="code" id="roomCodeLabel"></span>
-          <button id="copyBtn" style="padding:5px 10px;font-size:0.8rem;">Copy</button>
+          <button id="copyBtn" style="padding:5px 10px;font-size:0.8rem;">Kopyala</button>
         </div>
       </div>
       <div class="meta">
-        <span id="peerCountLabel">Participants (0/5)</span>
+        <span id="peerCountLabel">Katılımcılar (0/5)</span>
         <span id="pingLabel"></span>
       </div>
-      <div id="peerList"></div>
+      <div id="peerList" aria-live="polite"></div>
       <div class="row" style="margin-top:14px;">
-        <button id="muteBtn" class="primary" style="flex:1;">MIC ON</button>
-        <button id="leaveBtn" style="flex:1;">LEAVE ROOM</button>
+        <button id="muteBtn" class="primary" style="flex:1;">MİKROFON AÇIK</button>
+        <button id="leaveBtn" style="flex:1;">AYRIL</button>
       </div>
-      <div id="roomNote" class="meta" style="margin-top:10px;margin-bottom:0;">
-        Live voice active over encrypted WebSocket (16 kHz PCM).
+      <div id="roomNote" class="meta" style="margin-top:10px;margin-bottom:0;" aria-live="polite">
+        Şifreli WebSocket üzerinden canlı ses aktif (20 ms AudioWorklet).
       </div>
     </div>
 
-    <a class="back" href="/">Back to downloads & release notes</a>
+    <a class="back" href="/">İndirme ve sürüm notlarına dön</a>
+    <p style="margin-top:10px;text-align:center;font-size:0.74rem;color:#788091;line-height:1.4;">
+      VOX konuşmaları kaydetmez. Uygulama üzerinden yapılan görüşmelerden yalnızca katılımcılar sorumludur; geliştirici hiçbir hukuki veya cezai sorumluluk kabul etmez (<a href="/#yasal-uyari" style="color:var(--accent);text-decoration:none;">Yasal Uyarı</a>).
+    </p>
   </div>
 
   <script>
     const TARGET_RATE = 16000;
+    const FRAME_SAMPLES = 320; // Exact 20.0 ms @ 16 kHz = 640 bytes Int16 LE
+    const MAX_DRIFT_SEC = 0.22;
     const wsUrl = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+
     let ws = null;
+    let isConnecting = false;
     let selfUserId = null;
     let roomCode = "";
     let peers = [];
@@ -168,6 +198,7 @@
     let audioCtx = null;
     let mediaStream = null;
     let micNode = null;
+    let workletUrl = null;
     const peerNextTime = new Map();
     const lastSpoke = new Map();
 
@@ -178,67 +209,115 @@
     };
     const clearError = () => $("errorText").classList.add("hidden");
 
+    function setConnectingState(active) {
+      isConnecting = active;
+      $("createBtn").disabled = active;
+      $("joinBtn").disabled = active;
+      $("createBtn").textContent = active ? "BAĞLANIYOR..." : "ODA OLUŞTUR";
+    }
+
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
     function renderPeers() {
       const now = performance.now();
-      $("peerCountLabel").textContent = `Participants (${peers.length}/5)`;
+      $("peerCountLabel").textContent = `Katılımcılar (${peers.length}/5)`;
       $("peerList").innerHTML = peers.map(p => {
         const star = p.is_owner ? " ★" : "";
-        const you = p.user_id === selfUserId ? " (You)" : "";
+        const you = p.user_id === selfUserId ? " (Sen)" : "";
         const speaking = (now - (lastSpoke.get(p.user_id) || 0)) < 320;
         const dotCls = p.muted ? "dot muted" : (speaking ? "dot speaking" : "dot");
-        return `<div class="peer"><span><span class="${dotCls}"></span>${escapeHtml(p.display_name)}${star}${you}</span><span style="color:var(--muted);font-size:0.8rem;">${p.muted ? "Muted" : (speaking ? "Speaking" : "Idle")}</span></div>`;
+        const st = p.muted ? "Susturuldu" : (speaking ? "Konuşuyor" : "Hazır");
+        return `<div class="peer"><span class="peer-name"><span class="${dotCls}"></span><span class="peer-name-txt">${escapeHtml(p.display_name)}${star}${you}</span></span><span style="color:var(--muted);font-size:0.8rem;flex-shrink:0;">${st}</span></div>`;
       }).join("");
     }
     setInterval(() => {
       if (!$("roomView").classList.contains("hidden")) renderPeers();
     }, 180);
 
-    function downsampleTo16k(floatBuf, inRate) {
-      const ratio = inRate / TARGET_RATE;
-      const outLen = Math.floor(floatBuf.length / ratio);
-      const out = new Int16Array(outLen);
-      for (let i = 0; i < outLen; i++) {
-        const idx = Math.floor(i * ratio);
-        const s = Math.max(-1, Math.min(1, floatBuf[idx] || 0));
-        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-      }
-      return out;
-    }
+    // Inline AudioWorklet emitting exact 320-sample (20 ms @ 16 kHz) Int16 LE frames off the main thread.
+    const WORKLET_CODE = `
+      class VoxCaptureProcessor extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.ratio = sampleRate / 16000;
+          this.pos = 0;
+          this.inBuf = new Float32Array(0);
+          this.outFrame = new Int16Array(320);
+          this.outIdx = 0;
+        }
+        process(inputs) {
+          const ch = inputs[0] && inputs[0][0];
+          if (!ch || ch.length === 0) return true;
 
-    async function startBrowserAudio() {
+          const merged = new Float32Array(this.inBuf.length + ch.length);
+          merged.set(this.inBuf, 0);
+          merged.set(ch, this.inBuf.length);
+
+          let sumSq = 0;
+          for (let i = 0; i < ch.length; i++) sumSq += ch[i] * ch[i];
+          const rms = Math.sqrt(sumSq / ch.length);
+
+          while (this.pos + 1 < merged.length) {
+            const idx = this.pos | 0;
+            const frac = this.pos - idx;
+            const s = merged[idx] + (merged[idx + 1] - merged[idx]) * frac;
+            const clamped = s < -1 ? -1 : (s > 1 ? 1 : s);
+            this.outFrame[this.outIdx++] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+            this.pos += this.ratio;
+
+            if (this.outIdx === 320) {
+              const copy = new Int16Array(this.outFrame);
+              this.port.postMessage({ pcm: copy.buffer, rms }, [copy.buffer]);
+              this.outIdx = 0;
+            }
+          }
+
+          const consumed = this.pos | 0;
+          this.inBuf = merged.slice(consumed);
+          this.pos -= consumed;
+          return true;
+        }
+      }
+      registerProcessor("vox-capture", VoxCaptureProcessor);
+    `;
+
+    async function startBrowserAudio(hasPassword) {
+      if (hasPassword) {
+        $("roomNote").textContent = "Parolalı odalarda masaüstü istemciler uçtan uca şifreleme (E2EE) kullanır; masaüstüyle konuşmak için uygulamayı indirin.";
+      } else {
+        $("roomNote").textContent = "Şifreli WebSocket üzerinden canlı ses aktif ( masaüstü ve web uyumlu ).";
+      }
       try {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         mediaStream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
         });
         const src = audioCtx.createMediaStreamSource(mediaStream);
-        micNode = audioCtx.createScriptProcessor(1024, 1, 1);
-        micNode.onaudioprocess = (e) => {
-          if (muted || !ws || ws.readyState !== 1) return;
-          const input = e.inputBuffer.getChannelData(0);
-          let sumSq = 0;
-          for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
-          const rms = Math.sqrt(sumSq / input.length);
-          if (rms > 0.015) lastSpoke.set(selfUserId, performance.now());
-          if (rms < 0.005) return;
-          const pcm16 = downsampleTo16k(input, audioCtx.sampleRate);
-          if (pcm16.byteLength > 0 && pcm16.byteLength <= 4096) {
-            ws.send(pcm16.buffer);
-          }
-        };
-        src.connect(micNode);
-        micNode.connect(audioCtx.destination);
+
+        if (audioCtx.audioWorklet) {
+          const blob = new Blob([WORKLET_CODE], { type: "application/javascript" });
+          workletUrl = URL.createObjectURL(blob);
+          await audioCtx.audioWorklet.addModule(workletUrl);
+          micNode = new AudioWorkletNode(audioCtx, "vox-capture");
+          micNode.port.onmessage = (ev) => {
+            if (muted || !ws || ws.readyState !== 1) return;
+            const { pcm, rms } = ev.data;
+            if (rms > 0.015) lastSpoke.set(selfUserId, performance.now());
+            if (rms < 0.004) return;
+            ws.send(pcm);
+          };
+          src.connect(micNode);
+        }
       } catch (err) {
-        $("roomNote").textContent = "Microphone unavailable — listen-only mode.";
+        $("roomNote").textContent = "Mikrofon erişimi yok — yalnızca dinleme modundasın.";
       }
     }
 
     function stopBrowserAudio() {
       if (micNode) { try { micNode.disconnect(); } catch {} micNode = null; }
+      if (workletUrl) { URL.revokeObjectURL(workletUrl); workletUrl = null; }
       if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
       if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
       peerNextTime.clear();
@@ -246,35 +325,44 @@
 
     function playIncomingBinary(arrayBuf) {
       if (!audioCtx || arrayBuf.byteLength < 6) return;
+      if (audioCtx.state === "suspended") audioCtx.resume();
       const dv = new DataView(arrayBuf);
       const uid = dv.getUint32(0, false);
       if (uid === selfUserId) return;
       lastSpoke.set(uid, performance.now());
+
       const pcm16 = new Int16Array(arrayBuf, 4);
       const buf = audioCtx.createBuffer(1, pcm16.length, TARGET_RATE);
       const ch = buf.getChannelData(0);
       for (let i = 0; i < pcm16.length; i++) ch[i] = pcm16[i] / 32768;
+
       const src = audioCtx.createBufferSource();
       src.buffer = buf;
       src.connect(audioCtx.destination);
+
       const now = audioCtx.currentTime;
-      const startAt = Math.max(now + 0.03, peerNextTime.get(uid) || now + 0.03);
-      src.start(startAt);
-      peerNextTime.set(uid, startAt + buf.duration);
+      let prev = peerNextTime.get(uid) || (now + 0.035);
+      // Reset drift if background tab throttling caused latency buildup (>220 ms).
+      if (prev - now > MAX_DRIFT_SEC || prev < now) {
+        prev = now + 0.035;
+      }
+      src.start(prev);
+      peerNextTime.set(uid, prev + buf.duration);
     }
 
-    function enterRoom(code, uid, peerArr) {
+    function enterRoom(code, uid, peerArr, hasPassword) {
+      setConnectingState(false);
       roomCode = code;
       selfUserId = uid;
       peers = peerArr;
       muted = false;
-      $("roomCodeLabel").textContent = code;
-      $("muteBtn").textContent = "MIC ON";
+      $("roomCodeLabel").textContent = code + (hasPassword ? " [KİLİTLİ]" : "");
+      $("muteBtn").textContent = "MİKROFON AÇIK";
       $("muteBtn").className = "primary";
       $("homeView").classList.add("hidden");
       $("roomView").classList.remove("hidden");
       renderPeers();
-      startBrowserAudio();
+      startBrowserAudio(hasPassword);
       clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (ws && ws.readyState === 1) {
@@ -285,6 +373,7 @@
     }
 
     function leaveToHome(errMsg) {
+      setConnectingState(false);
       clearInterval(pingTimer);
       stopBrowserAudio();
       if (ws) { try { ws.close(); } catch {} ws = null; }
@@ -294,7 +383,11 @@
     }
 
     function connect(initialMsg) {
+      if (isConnecting) return;
       clearError();
+      setConnectingState(true);
+      if (ws) { try { ws.close(); } catch {} ws = null; }
+
       ws = new WebSocket(wsUrl);
       ws.binaryType = "arraybuffer";
       ws.onopen = () => ws.send(JSON.stringify(initialMsg));
@@ -305,12 +398,13 @@
         }
         const msg = JSON.parse(ev.data);
         if (msg.type === "room_created" || msg.type === "room_joined") {
-          enterRoom(msg.room_code, msg.user_id, msg.peers);
+          enterRoom(msg.room_code, msg.user_id, msg.peers, msg.has_password);
         } else if (msg.type === "peer_joined") {
           if (!peers.some(p => p.user_id === msg.peer.user_id)) peers.push(msg.peer);
           renderPeers();
         } else if (msg.type === "peer_left") {
           peers = peers.filter(p => p.user_id !== msg.user_id);
+          peerNextTime.delete(msg.user_id);
           renderPeers();
         } else if (msg.type === "peer_muted") {
           const p = peers.find(x => x.user_id === msg.user_id);
@@ -319,43 +413,85 @@
         } else if (msg.type === "pong" && lastPingSent) {
           $("pingLabel").textContent = `${Math.round(performance.now() - lastPingSent)} ms`;
         } else if (msg.type === "room_closed") {
-          leaveToHome(msg.reason || "Room closed.");
+          leaveToHome(msg.reason || "Oda kapatıldı.");
         } else if (msg.type === "error") {
-          leaveToHome(msg.message || "Error connecting to room.");
+          leaveToHome(msg.message || "Odaya bağlanılamadı.");
         }
       };
-      ws.onerror = () => leaveToHome("Could not connect to server. Please try again.");
+      ws.onerror = () => leaveToHome("Sunucuya bağlanılamadı. Lütfen tekrar dene.");
       ws.onclose = () => {
-        if (!$("roomView").classList.contains("hidden")) leaveToHome("Disconnected.");
+        if (isConnecting) {
+          leaveToHome("Bağlantı kurulamadı.");
+        } else if (!$("roomView").classList.contains("hidden")) {
+          leaveToHome("Sunucu bağlantısı kesildi.");
+        }
       };
     }
 
-    $("createBtn").onclick = () => {
-      const name = $("nameInput").value.trim() || "Guest";
+    function submitCreate() {
+      const name = $("nameInput").value.trim() || "Misafir";
       const pw = $("pwInput").value.trim() || null;
       connect({ type: "create_room", display_name: name, password: pw });
-    };
-    $("joinBtn").onclick = () => {
+    }
+
+    function submitJoin() {
       const code = $("codeInput").value.trim().toUpperCase();
-      if (code.length !== 6) return showError("Enter a valid 6-character room code.");
-      const name = $("nameInput").value.trim() || "Guest";
+      if (code.length !== 6) return showError("6 karakterli geçerli bir oda kodu gir.");
+      const name = $("nameInput").value.trim() || "Misafir";
       const pw = $("pwInput").value.trim() || null;
       connect({ type: "join_room", room_code: code, display_name: name, password: pw });
+    }
+
+    $("createBtn").onclick = submitCreate;
+    $("joinBtn").onclick = submitJoin;
+
+    $("codeInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); submitJoin(); }
+    });
+    const onHomeEnter = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if ($("codeInput").value.trim().length === 6) submitJoin();
+        else submitCreate();
+      }
     };
-    $("copyBtn").onclick = () => {
-      navigator.clipboard?.writeText(roomCode);
-      $("copyBtn").textContent = "Copied!";
-      setTimeout(() => $("copyBtn").textContent = "Copy", 1200);
+    $("nameInput").addEventListener("keydown", onHomeEnter);
+    $("pwInput").addEventListener("keydown", onHomeEnter);
+
+    $("copyBtn").onclick = async () => {
+      let ok = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(roomCode);
+          ok = true;
+        }
+      } catch {}
+      if (!ok) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = roomCode;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+        } catch {}
+      }
+      $("copyBtn").textContent = ok ? "Kopyalandı!" : "Kopyalanamadı";
+      setTimeout(() => { $("copyBtn").textContent = "Kopyala"; }, 1400);
     };
+
     $("muteBtn").onclick = () => {
       muted = !muted;
-      $("muteBtn").textContent = muted ? "MIC MUTED" : "MIC ON";
+      $("muteBtn").textContent = muted ? "MİKROFON KAPALI" : "MİKROFON AÇIK";
       $("muteBtn").className = muted ? "danger" : "primary";
       const self = peers.find(p => p.user_id === selfUserId);
       if (self) self.muted = muted;
       renderPeers();
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "set_muted", muted }));
     };
+
     $("leaveBtn").onclick = () => {
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "leave_room" }));
       leaveToHome();

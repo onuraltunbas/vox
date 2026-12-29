@@ -28,15 +28,22 @@ impl VoiceProcessor {
     }
 
     /// Processes a 960-sample (20 ms @ 48 kHz) mono frame in-place.
+    /// When `high_fidelity` is enabled (`AudioQuality::High`), uses a sub-bass ~45 Hz
+    /// DC-block filter and gentler gate floor to preserve full studio vocal warmth.
     /// Returns `(should_send, is_speaking, rms, vad_prob)`.
-    pub fn process(&mut self, frame: &mut [f32], ai_denoise_enabled: bool) -> (bool, bool, f32, f32) {
-        // 1. Gentle ~80 Hz high-pass filter: y[n] = a * (y[n-1] + x[n] - x[n-1])
-        const A: f32 = 0.9896;
+    pub fn process(
+        &mut self,
+        frame: &mut [f32],
+        ai_denoise_enabled: bool,
+        high_fidelity: bool,
+    ) -> (bool, bool, f32, f32) {
+        // 1. 1-pole high-pass filter: ~45 Hz in High studio mode, ~80 Hz in standard modes.
+        let a: f32 = if high_fidelity { 0.9941 } else { 0.9896 };
         let mut px = self.hp_prev_x;
         let mut py = self.hp_prev_y;
         for s in frame.iter_mut() {
             let x = *s;
-            let y = A * (py + x - px);
+            let y = a * (py + x - px);
             px = x;
             py = y;
             *s = y;
@@ -63,21 +70,23 @@ impl VoiceProcessor {
 
         // 3. RMS + hangover-smoothed gate so word endings are never clipped.
         let rms = rms_level(frame);
+        let rms_thresh = if high_fidelity { 0.0085 } else { 0.012 };
         let speech_detected = if ai_denoise_enabled {
-            vad_prob > 0.35 || rms > 0.012
+            vad_prob > 0.35 || rms > rms_thresh
         } else {
-            rms > 0.012
+            rms > rms_thresh
         };
 
         if speech_detected {
-            // Keep gate open for 15 more frames (~300 ms) after speech drops.
-            self.hangover_frames = 15;
+            // Keep gate open for ~440 ms in High studio mode, ~300 ms otherwise.
+            self.hangover_frames = if high_fidelity { 22 } else { 15 };
         } else if self.hangover_frames > 0 {
             self.hangover_frames -= 1;
         }
 
         let is_speaking = rms > 0.015 || (ai_denoise_enabled && vad_prob > 0.55);
-        let should_send = self.hangover_frames > 0 || rms > 0.0035;
+        let send_floor = if high_fidelity { 0.0018 } else { 0.0035 };
+        let should_send = self.hangover_frames > 0 || rms > send_floor;
         (should_send, is_speaking, rms, vad_prob)
     }
 }
@@ -90,7 +99,7 @@ mod tests {
     fn voice_processor_handles_20ms_frame() {
         let mut vp = VoiceProcessor::new();
         let mut silence = vec![0.0f32; 960];
-        let (send, speaking, rms, _vad) = vp.process(&mut silence, true);
+        let (send, speaking, rms, _vad) = vp.process(&mut silence, true, false);
         assert!(!send);
         assert!(!speaking);
         assert!(rms < 0.001);
@@ -100,7 +109,7 @@ mod tests {
     fn high_pass_attenuates_dc_offset() {
         let mut vp = VoiceProcessor::new();
         let mut dc = vec![0.5f32; 960];
-        let _ = vp.process(&mut dc, false);
+        let _ = vp.process(&mut dc, false, true);
         assert!(dc.last().copied().unwrap().abs() < 0.05);
     }
 }

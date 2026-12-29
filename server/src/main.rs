@@ -1,3 +1,4 @@
+mod bridge;
 mod control;
 mod limits;
 mod rooms;
@@ -18,7 +19,10 @@ use vox_shared::{DEFAULT_CONTROL_PORT, DEFAULT_UDP_PORT};
 use crate::rooms::RoomManager;
 
 #[derive(Debug, Parser)]
-#[command(name = "vox-server", about = "VOX 5-person low-latency SFU relay server")]
+#[command(
+    name = "vox-server",
+    about = "VOX 5-person low-latency SFU relay server"
+)]
 struct Args {
     /// TCP control bind address.
     #[arg(long, env = "VOX_CONTROL_BIND", default_value_t = SocketAddr::from(([0, 0, 0, 0], DEFAULT_CONTROL_PORT)))]
@@ -37,7 +41,11 @@ struct Args {
     ws_bind: SocketAddr,
 
     /// Path to persistent room state snapshot (preserves active rooms across restarts).
-    #[arg(long, env = "VOX_STATE_FILE", default_value = "/var/lib/vox/rooms-state.json")]
+    #[arg(
+        long,
+        env = "VOX_STATE_FILE",
+        default_value = "/var/lib/vox/rooms-state.json"
+    )]
     state_file: PathBuf,
 }
 
@@ -72,14 +80,16 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
-    let advertised_udp_port = args.advertised_udp_port.unwrap_or_else(|| args.udp_bind.port());
+    let advertised_udp_port = args
+        .advertised_udp_port
+        .unwrap_or_else(|| args.udp_bind.port());
 
     let tcp_listener = TcpListener::bind(args.control_bind).await?;
     let ws_listener = TcpListener::bind(args.ws_bind).await?;
     let udp_socket = Arc::new(UdpSocket::bind(args.udp_bind).await?);
     let rooms = RoomManager::load_or_new(Some(args.state_file));
 
-    let router_handle = tokio::spawn(router::run_udp_router(udp_socket, rooms.clone()));
+    let router_handle = tokio::spawn(router::run_udp_router(udp_socket.clone(), rooms.clone()));
     let control_handle = tokio::spawn(control::run_control_server(
         tcp_listener,
         rooms.clone(),
@@ -87,6 +97,7 @@ async fn main() -> Result<()> {
     ));
     let ws_handle = tokio::spawn(ws::run_ws_server(
         ws_listener,
+        udp_socket,
         rooms.clone(),
         advertised_udp_port,
     ));

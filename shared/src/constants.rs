@@ -34,7 +34,7 @@ pub const MAX_UDP_PACKET_BYTES: usize = 1_500;
 
 /// Voice wire protocol magic and version bytes.
 pub const VOICE_MAGIC: u8 = 0x56; // 'V'
-pub const VOICE_VERSION: u8 = 0x01;
+pub const VOICE_VERSION: u8 = 0x02;
 
 /// Header size for voice UDP packets (bytes).
 pub const VOICE_HEADER_LEN: usize = 24;

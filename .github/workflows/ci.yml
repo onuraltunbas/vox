@@ -41,6 +41,8 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -51,16 +53,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run tests
         run: cargo test --workspace
 
       - name: Build release binaries
         run: cargo build --release --workspace
 
-      - name: Prepare versioned binary name
+      - name: Prepare versioned binary and SHA-256 checksum
         shell: bash
         run: |
-          cp "target/release/vox-client${{ matrix.artifact_ext }}" "vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}"
+          BIN="vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}"
+          cp "target/release/vox-client${{ matrix.artifact_ext }}" "${BIN}"
+          sha256sum "${BIN}" > "${BIN}.sha256"
 
       - name: Build Linux .deb package
         if: runner.os == 'Linux'
@@ -92,19 +102,24 @@ jobs:
           EOF
           dpkg-deb --build "${PKG}"
           mv "${PKG}.deb" "vox-client-linux-x86_64.deb"
+          sha256sum "vox-client-linux-x86_64.deb" > "vox-client-linux-x86_64.deb.sha256"
 
       - name: Upload client artifact
         uses: actions/upload-artifact@v4
         with:
           name: vox-client-${{ matrix.target_name }}
-          path: vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}
+          path: |
+            vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}
+            vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}.sha256
 
       - name: Upload Linux .deb artifact
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: vox-client-linux-deb
-          path: vox-client-linux-x86_64.deb
+          path: |
+            vox-client-linux-x86_64.deb
+            vox-client-linux-x86_64.deb.sha256
 
       - name: Upload server artifact
         if: runner.os == 'Linux'
@@ -113,10 +128,12 @@ jobs:
           name: vox-server-${{ matrix.target_name }}
           path: target/release/vox-server
 
-      - name: Attach binary to GitHub Release
+      - name: Attach binaries and checksums to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}
+            vox-client-${{ matrix.target_name }}${{ matrix.artifact_ext }}.sha256
             ${{ runner.os == 'Linux' && 'vox-client-linux-x86_64.deb' || '' }}
+            ${{ runner.os == 'Linux' && 'vox-client-linux-x86_64.deb.sha256' || '' }}

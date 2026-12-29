@@ -7,7 +7,7 @@ Thanks for your interest in contributing to **VOX**!
 1. Install [Rust](https://rustup.rs/) (1.78+).
 2. On Ubuntu/Debian, install audio development headers:
    ```bash
-   sudo apt install build-essential cmake pkg-config libasound2-dev
+   sudo apt install build-essential cmake pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
    ```
    (Opus is compiled statically from source via CMake so no extra `libopus-dev` package is required.)
 3. On Windows, install the MSVC Build Tools (Desktop development with C++) and CMake.

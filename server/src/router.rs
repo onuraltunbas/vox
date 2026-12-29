@@ -13,10 +13,13 @@ const MAX_VOICE_PACKET_BYTES: usize = 1_200;
 
 pub async fn run_udp_router(socket: Arc<UdpSocket>, rooms: RoomManager) {
     let mut buf = vec![0u8; MAX_UDP_PACKET_BYTES];
-    // Normal 20 ms voice = 50 packets/sec. Allow burst headroom up to 80/sec per session.
-    let pkt_limiter = SessionPacketLimiter::new(Duration::from_secs(1), 80);
+    // Normal 20 ms voice = 50 packets/sec. Allow burst headroom up to 85/sec per session.
+    let pkt_limiter = SessionPacketLimiter::new(Duration::from_secs(1), 85);
 
-    info!("UDP voice router listening on {}", socket.local_addr().unwrap());
+    info!(
+        "UDP voice router listening on {}",
+        socket.local_addr().unwrap()
+    );
 
     loop {
         let (len, src) = match socket.recv_from(&mut buf).await {
@@ -27,7 +30,7 @@ pub async fn run_udp_router(socket: Arc<UdpSocket>, rooms: RoomManager) {
             }
         };
 
-        if len < VOICE_HEADER_LEN || len > MAX_VOICE_PACKET_BYTES {
+        if !(VOICE_HEADER_LEN..=MAX_VOICE_PACKET_BYTES).contains(&len) {
             continue;
         }
 
@@ -43,15 +46,43 @@ pub async fn run_udp_router(socket: Arc<UdpSocket>, rooms: RoomManager) {
 
         let forward = header.packet_type == VoicePacketType::Audio;
         let Some(targets) = rooms
-            .register_and_targets(header.session_id, header.user_id, src, forward)
+            .register_and_route(header.session_id, header.user_id, src, forward)
             .await
         else {
             continue;
         };
 
+        if header.packet_type == VoicePacketType::KeepAlive {
+            // Reply with a 24-byte KeepAliveAck so desktop clients immediately know
+            // UDP 40000 is reachable (and fall back to WSS/443 when UDP is blocked).
+            let ack = VoiceHeader {
+                packet_type: VoicePacketType::KeepAliveAck,
+                flags: 0,
+                session_id: header.session_id,
+                user_id: targets.sender_user_id,
+                sequence: header.sequence,
+                timestamp: header.timestamp,
+            };
+            let _ = socket.send_to(&ack.to_bytes(), src).await;
+            continue;
+        }
+
         if forward {
-            for target in targets {
+            for target in targets.udp_targets {
                 let _ = socket.send_to(packet, target).await;
+            }
+            if !targets.ws_opus_targets.is_empty() {
+                let pkt_vec = packet.to_vec();
+                for ws_tx in targets.ws_opus_targets {
+                    let _ = ws_tx.try_send(pkt_vec.clone());
+                }
+            }
+            if let Some((room_key, browser_sinks)) = targets.open_room_browser_targets {
+                if let Some(pcm_frame) = rooms.bridge.opus_to_browser_pcm(&room_key, packet) {
+                    for ws_tx in browser_sinks {
+                        let _ = ws_tx.try_send(pcm_frame.clone());
+                    }
+                }
             }
         }
     }

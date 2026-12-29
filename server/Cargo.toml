@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 argon2 = "0.5"
+audiopus = "0.2"
+audiopus_sys = { version = "0.1.8", features = ["static"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 rand = "0.8"

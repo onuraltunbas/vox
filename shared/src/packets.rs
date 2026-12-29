@@ -26,8 +26,10 @@ pub enum PacketError {
 pub enum VoicePacketType {
     /// Encrypted Opus voice frame.
     Audio = 0x01,
-    /// Authenticated keep-alive / UDP NAT hole-punch registration packet.
+    /// Authenticated keep-alive / UDP NAT hole-punch probe packet.
     KeepAlive = 0x02,
+    /// Server UDP reachability acknowledgement (24-byte header echo).
+    KeepAliveAck = 0x03,
 }
 
 impl TryFrom<u8> for VoicePacketType {
@@ -37,6 +39,7 @@ impl TryFrom<u8> for VoicePacketType {
         match v {
             0x01 => Ok(Self::Audio),
             0x02 => Ok(Self::KeepAlive),
+            0x03 => Ok(Self::KeepAliveAck),
             other => Err(PacketError::UnknownType(other)),
         }
     }
@@ -68,6 +71,12 @@ impl VoiceHeader {
         out[20..24].copy_from_slice(&self.timestamp.to_be_bytes());
     }
 
+    pub fn to_bytes(&self) -> [u8; VOICE_HEADER_LEN] {
+        let mut out = [0u8; VOICE_HEADER_LEN];
+        self.write_to(&mut out);
+        out
+    }
+
     pub fn parse(buf: &[u8]) -> Result<Self, PacketError> {
         if buf.len() < VOICE_HEADER_LEN {
             return Err(PacketError::TooShort(buf.len()));
@@ -91,11 +100,14 @@ impl VoiceHeader {
         })
     }
 
-    /// Derive a deterministic 96-bit ChaCha20-Poly1305 nonce unique per
-    /// `(user_id, sequence, timestamp)` tuple within a room key lifetime.
-    fn nonce(&self) -> [u8; 12] {
+    /// Derives a domain-separated 96-bit ChaCha20-Poly1305 nonce incorporating
+    /// `packet_type`, `user_id`, `sequence`, and `timestamp` (epoch/sample counter)
+    /// so `Audio` and `KeepAlive` streams can never collide even at sequence 0.
+    pub fn nonce(&self) -> [u8; 12] {
         let mut n = [0u8; 12];
-        n[0..4].copy_from_slice(&self.user_id.to_be_bytes());
+        let uid_bytes = self.user_id.to_be_bytes();
+        n[0] = self.packet_type as u8 ^ uid_bytes[0];
+        n[1..4].copy_from_slice(&uid_bytes[1..4]);
         n[4..8].copy_from_slice(&self.sequence.to_be_bytes());
         n[8..12].copy_from_slice(&self.timestamp.to_be_bytes());
         n
@@ -121,8 +133,7 @@ impl RoomCipher {
         header: &VoiceHeader,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, PacketError> {
-        let mut hdr = [0u8; VOICE_HEADER_LEN];
-        header.write_to(&mut hdr);
+        let hdr = header.to_bytes();
         let nonce_bytes = header.nonce();
         let nonce = Nonce::from_slice(&nonce_bytes);
         let ciphertext = self
@@ -186,6 +197,23 @@ pub fn derive_e2ee_room_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_and_keepalive_never_share_nonce() {
+        let audio = VoiceHeader {
+            packet_type: VoicePacketType::Audio,
+            flags: 0,
+            session_id: 99,
+            user_id: 1,
+            sequence: 0,
+            timestamp: 0,
+        };
+        let ka = VoiceHeader {
+            packet_type: VoicePacketType::KeepAlive,
+            ..audio
+        };
+        assert_ne!(audio.nonce(), ka.nonce());
+    }
 
     #[test]
     fn e2ee_key_derivation_hides_audio_from_server_key() {

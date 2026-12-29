@@ -1,8 +1,10 @@
 use std::io::Read;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/onuraltunbas/vox/releases/latest";
@@ -13,6 +15,7 @@ pub struct UpdateInfo {
     pub version: String,
     pub url: String,
     pub asset_url: Option<String>,
+    pub sha256_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +64,48 @@ fn target_asset_name() -> &'static str {
     }
 }
 
+/// Parses a standard `sha256sum` line (`<64-hex>  filename` or bare `<64-hex>`).
+pub fn parse_sha256_hex(text: &str) -> Option<[u8; 32]> {
+    let token = text.split_whitespace().next()?.trim();
+    if token.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, chunk) in token.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hex_str = std::str::from_utf8(chunk).ok()?;
+        out[i] = u8::from_str_radix(hex_str, 16).ok()?;
+    }
+    Some(out)
+}
+
+pub fn verify_binary_integrity(bytes: &[u8], expected_sha256: &[u8; 32]) -> bool {
+    if bytes.len() < 100_000 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    if !bytes.starts_with(b"MZ") {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if !bytes.starts_with(b"\x7fELF") {
+        return false;
+    }
+    let actual = Sha256::digest(bytes);
+    actual.as_slice() == expected_sha256
+}
+
+fn is_system_package_path(exe: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        exe.starts_with("/usr/") || exe.starts_with("/bin/") || exe.starts_with("/opt/")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = exe;
+        false
+    }
+}
+
 /// Spawns a non-blocking background check against GitHub Releases.
 pub fn spawn_update_check(slot: Arc<Mutex<Option<UpdateInfo>>>) {
     let _ = std::thread::Builder::new()
@@ -91,25 +136,35 @@ pub fn spawn_update_check(slot: Arc<Mutex<Option<UpdateInfo>>>) {
                     .html_url
                     .unwrap_or_else(|| FALLBACK_DOWNLOAD_URL.to_string());
                 let want = target_asset_name();
-                let asset_url = release
-                    .assets
-                    .into_iter()
-                    .find(|a| a.name == want)
-                    .map(|a| a.browser_download_url);
+                let want_sha = format!("{want}.sha256");
+                let mut asset_url = None;
+                let mut sha256_url = None;
+                for a in release.assets {
+                    if a.name == want {
+                        asset_url = Some(a.browser_download_url);
+                    } else if a.name == want_sha {
+                        sha256_url = Some(a.browser_download_url);
+                    }
+                }
                 if let Ok(mut guard) = slot.lock() {
                     *guard = Some(UpdateInfo {
                         version,
                         url,
                         asset_url,
+                        sha256_url,
                     });
                 }
             }
         });
 }
 
-/// Downloads the latest platform binary, atomically swaps the current executable,
-/// and relaunches VOX. Returns an error message on failure so UI can fall back to browser.
-pub fn spawn_self_update(asset_url: String, status_slot: Arc<Mutex<Option<String>>>) {
+/// Downloads the latest platform binary + `.sha256` manifest, verifies SHA-256 and
+/// executable magic header, atomically swaps the current executable, and relaunches VOX.
+pub fn spawn_self_update(
+    asset_url: String,
+    sha256_url: Option<String>,
+    status_slot: Arc<Mutex<Option<String>>>,
+) {
     let _ = std::thread::Builder::new()
         .name("vox-self-update".into())
         .spawn(move || {
@@ -118,11 +173,46 @@ pub fn spawn_self_update(asset_url: String, status_slot: Arc<Mutex<Option<String
                     *g = Some(s.to_string());
                 }
             };
-            set_status("Downloading update...");
 
+            let Ok(exe_path) = std::env::current_exe() else {
+                set_status("Cannot locate executable.");
+                return;
+            };
+
+            if is_system_package_path(&exe_path) {
+                set_status("Installed via .deb package — click Download for .deb update.");
+                return;
+            }
+
+            let Some(sha_url) = sha256_url else {
+                set_status("Checksum missing on release — use Download button.");
+                return;
+            };
+
+            set_status("Verifying checksum...");
             let agent = ureq::AgentBuilder::new()
                 .timeout(Duration::from_secs(60))
                 .build();
+
+            let Ok(sha_resp) = agent
+                .get(&sha_url)
+                .set("User-Agent", &format!("vox-client/{CURRENT_VERSION}"))
+                .call()
+            else {
+                set_status("Could not fetch SHA-256 checksum. Use Download.");
+                return;
+            };
+            let Ok(sha_text) = sha_resp.into_string() else {
+                set_status("Could not read SHA-256 checksum. Use Download.");
+                return;
+            };
+
+            let Some(expected_sha) = parse_sha256_hex(&sha_text) else {
+                set_status("Invalid SHA-256 manifest. Use Download.");
+                return;
+            };
+
+            set_status("Downloading update...");
             let resp = match agent
                 .get(&asset_url)
                 .set("User-Agent", &format!("vox-client/{CURRENT_VERSION}"))
@@ -135,21 +225,27 @@ pub fn spawn_self_update(asset_url: String, status_slot: Arc<Mutex<Option<String
                 }
             };
 
-            let mut bytes = Vec::with_capacity(12 * 1024 * 1024);
-            if resp.into_reader().read_to_end(&mut bytes).is_err() || bytes.len() < 100_000 {
-                set_status("Invalid update file. Use Download button.");
+            let mut bytes = Vec::with_capacity(14 * 1024 * 1024);
+            if resp
+                .into_reader()
+                .take(64 * 1024 * 1024)
+                .read_to_end(&mut bytes)
+                .is_err()
+            {
+                set_status("Interrupted download. Use Download button.");
                 return;
             }
 
-            let Ok(exe_path) = std::env::current_exe() else {
-                set_status("Cannot locate executable.");
+            if !verify_binary_integrity(&bytes, &expected_sha) {
+                set_status("SHA-256 verification failed! Update aborted.");
                 return;
-            };
+            }
+
             let new_path = exe_path.with_extension("new");
             let old_path = exe_path.with_extension("old");
 
             if std::fs::write(&new_path, &bytes).is_err() {
-                set_status("Cannot write update. Use Download button.");
+                set_status("Cannot write update (permission denied). Use Download.");
                 return;
             }
 
@@ -202,15 +298,37 @@ pub fn register_protocol_handler() -> Result<String, String> {
     {
         let cmd_val = format!("\"{exe_str}\" \"%1\"");
         let s1 = std::process::Command::new("reg")
-            .args(["add", r"HKCU\Software\Classes\vox", "/ve", "/d", "URL:VOX Invite Protocol", "/f"])
+            .args([
+                "add",
+                r"HKCU\Software\Classes\vox",
+                "/ve",
+                "/d",
+                "URL:VOX Invite Protocol",
+                "/f",
+            ])
             .status()
             .map_err(|e| e.to_string())?;
         let s2 = std::process::Command::new("reg")
-            .args(["add", r"HKCU\Software\Classes\vox", "/v", "URL Protocol", "/d", "", "/f"])
+            .args([
+                "add",
+                r"HKCU\Software\Classes\vox",
+                "/v",
+                "URL Protocol",
+                "/d",
+                "",
+                "/f",
+            ])
             .status()
             .map_err(|e| e.to_string())?;
         let s3 = std::process::Command::new("reg")
-            .args(["add", r"HKCU\Software\Classes\vox\shell\open\command", "/ve", "/d", &cmd_val, "/f"])
+            .args([
+                "add",
+                r"HKCU\Software\Classes\vox\shell\open\command",
+                "/ve",
+                "/d",
+                &cmd_val,
+                "/f",
+            ])
             .status()
             .map_err(|e| e.to_string())?;
         if s1.success() && s2.success() && s3.success() {
@@ -252,5 +370,23 @@ mod tests {
         assert!(!is_newer_version("0.1.1", "v0.1.1"));
         assert!(!is_newer_version("0.2.0", "v0.1.9"));
         assert!(!is_newer_version("0.1.0", "invalid"));
+    }
+
+    #[test]
+    fn parses_and_verifies_sha256_manifest() {
+        let mut fake_bin = vec![0u8; 120_000];
+        #[cfg(target_os = "linux")]
+        fake_bin[..4].copy_from_slice(b"\x7fELF");
+        #[cfg(target_os = "windows")]
+        fake_bin[..2].copy_from_slice(b"MZ");
+
+        let digest = Sha256::digest(&fake_bin);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let line = format!("{hex}  vox-client-linux-x86_64\n");
+        let parsed = parse_sha256_hex(&line).expect("parse sha256sum line");
+        assert!(verify_binary_integrity(&fake_bin, &parsed));
+
+        fake_bin[500] ^= 0xFF;
+        assert!(!verify_binary_integrity(&fake_bin, &parsed));
     }
 }

@@ -41,8 +41,15 @@ pub async fn run_control_server(
                 let msg_limiter = msg_limiter.clone();
                 let auth_guard = auth_guard.clone();
                 tokio::spawn(async move {
-                    handle_client(stream, addr, rooms, advertised_udp_port, msg_limiter, auth_guard)
-                        .await;
+                    handle_client(
+                        stream,
+                        addr,
+                        rooms,
+                        advertised_udp_port,
+                        msg_limiter,
+                        auth_guard,
+                    )
+                    .await;
                 });
             }
             Err(e) => warn!("TCP accept error: {e}"),
@@ -84,8 +91,7 @@ async fn handle_client(
 
         let msg = match incoming {
             Ok(Ok(Some(m))) => m,
-            Ok(Ok(None)) => break,
-            Ok(Err(_)) => break,
+            Ok(Ok(None)) | Ok(Err(_)) => break,
             Err(_) => {
                 warn!("Control connection timed out for {ip}");
                 break;
@@ -108,7 +114,10 @@ async fn handle_client(
                 if let Some(old_sid) = active_session.take() {
                     rooms.leave_session(old_sid).await;
                 }
-                match rooms.create_room(display_name, password, tx.clone()).await {
+                match rooms
+                    .create_room(display_name, password, ip, tx.clone())
+                    .await
+                {
                     Ok(res) => {
                         active_session = Some(res.session_id);
                         let _ = tx.send(ServerMessage::RoomCreated {
@@ -145,7 +154,7 @@ async fn handle_client(
                     rooms.leave_session(old_sid).await;
                 }
                 match rooms
-                    .join_room(room_code, display_name, password, tx.clone())
+                    .join_room(room_code, display_name, password, ip, tx.clone())
                     .await
                 {
                     Ok(res) => {
@@ -179,7 +188,7 @@ async fn handle_client(
                 muted,
             } => {
                 match rooms
-                    .reconnect_room(room_code, session_id, display_name, muted, tx.clone())
+                    .reconnect_room(room_code, session_id, display_name, muted, ip, tx.clone())
                     .await
                 {
                     Ok(res) => {
@@ -219,7 +228,6 @@ async fn handle_client(
     }
 
     if let Some(sid) = active_session.take() {
-        // Detach temporarily so brief network hiccups or server restarts can reconnect seamlessly.
         rooms.detach_session(sid).await;
         let rooms_gc = rooms.clone();
         tokio::spawn(async move {

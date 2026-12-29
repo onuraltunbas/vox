@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VOX</title>
+  <meta name="description" content="VOX — Hesap veya kayıt gerektirmeyen, açık kaynak, düşük gecikmeli 5 kişilik sesli konuşma uygulaması. Windows, Linux ve tarayıcı birlikte çalışır.">
+  <title>VOX — 5 Kişilik Sesli Oda</title>
   <style>
     :root {
       --bg: #111318;
@@ -20,10 +21,10 @@
       background: var(--bg);
       color: var(--text);
       line-height: 1.65;
-      padding: 48px 20px 80px;
+      padding: 44px 20px 80px;
     }
     main {
-      max-width: 720px;
+      max-width: 740px;
       margin: 0 auto;
     }
     header {
@@ -32,7 +33,7 @@
       border-bottom: 1px solid var(--border);
     }
     h1 {
-      font-size: 2.1rem;
+      font-size: 2.15rem;
       letter-spacing: 0.06em;
       color: var(--accent);
       margin-bottom: 8px;
@@ -43,17 +44,20 @@
     }
     .header-links {
       margin-top: 18px;
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
       gap: 10px;
     }
     a.btn {
-      display: inline-block;
-      padding: 8px 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 9px 14px;
       border-radius: 6px;
       text-decoration: none;
       font-weight: 600;
-      font-size: 0.9rem;
+      font-size: 0.89rem;
       border: 1px solid var(--border);
       color: var(--text);
       background: var(--card);
@@ -64,6 +68,10 @@
       color: #fff;
     }
     a.btn:hover { opacity: 0.88; }
+    a.btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
     section { margin-bottom: 34px; }
     h2 {
       font-size: 1.15rem;
@@ -75,7 +83,15 @@
       font-size: 0.96rem;
     }
     ul { padding-left: 20px; }
-    li { margin-bottom: 5px; }
+    li { margin-bottom: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88em;
+      letter-spacing: -0.015em;
+      background: #232833;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
     .release {
       background: var(--card);
       border: 1px solid var(--border);
@@ -110,9 +126,9 @@
       color: var(--muted);
     }
     .downloads {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 8px;
       margin-top: 14px;
       padding-top: 12px;
       border-top: 1px solid var(--border);
@@ -120,8 +136,55 @@
     .dl-note {
       font-size: 0.85rem;
       color: var(--muted);
-      margin-top: 8px;
+      margin-top: 10px;
     }
+    .formula-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin: 12px 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86rem;
+      color: var(--accent);
+      overflow-x: auto;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      margin: 12px 0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      text-align: left;
+    }
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    th {
+      color: var(--accent);
+      font-weight: 600;
+      background: #161920;
+    }
+    tr:last-child td { border-bottom: none; }
+    .legal-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 18px 20px;
+    }
+    .legal-card p {
+      font-size: 0.9rem;
+      color: #c9cfdc;
+      margin-bottom: 10px;
+    }
+    .legal-card p:last-child { margin-bottom: 0; }
     footer {
       margin-top: 48px;
       padding-top: 20px;
@@ -131,37 +194,149 @@
     }
     footer a { color: var(--accent); text-decoration: none; }
     footer a:hover { text-decoration: underline; }
+    @media (max-width: 520px) {
+      body { padding: 28px 14px 60px; }
+      .header-links, .downloads {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
   </style>
 </head>
 <body>
   <main>
     <header>
       <h1>VOX</h1>
-      <p class="tagline">Açık kaynak, sade ve hızlı 5 kişilik sesli konuşma uygulaması. Windows ve Linux birlikte çalışır.</p>
+      <p class="tagline">Hesap veya kayıt gerektirmeyen, açık kaynak, sade ve hızlı 5 kişilik sesli konuşma uygulaması. Windows, Linux ve tarayıcı birlikte çalışır.</p>
       <div class="header-links">
-        <a class="btn primary" href="/app/">Open in Browser</a>
+        <a class="btn primary" href="https://github.com/onuraltunbas/vox/releases/download/v0.8.0/vox-client-windows-x86_64.exe">Windows İndir (.exe)</a>
+        <a class="btn primary" href="https://github.com/onuraltunbas/vox/releases/download/v0.8.0/vox-client-linux-x86_64.deb">Linux İndir (.deb)</a>
+        <a class="btn" href="/app/">Tarayıcıda Aç</a>
         <a class="btn" href="https://github.com/onuraltunbas/vox" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn" href="https://github.com/onuraltunbas/vox/releases" target="_blank" rel="noopener">Tüm Sürümler</a>
       </div>
-      <p class="dl-note">En düşük gecikme ve en stabil ses için masaüstü uygulamasını (Windows / Linux) indirmen önerilir.</p>
+      <p class="dl-note">En düşük gecikme, 48 kHz Opus ses kalitesi ve AI gürültü engelleme için masaüstü uygulamasını indirmen önerilir.</p>
     </header>
 
     <section>
       <h2>Nedir?</h2>
-      <p>VOX, karmaşık menüler olmadan arkadaşlarınla kısa sürede sesli odaya geçip konuşabilmen için geliştirilmiş masaüstü bir programdır. En fazla 5 kişilik odalar desteklenir. Oda sahibi ayrıldığında oda kapanır.</p>
+      <p>VOX; üyelik, giriş yapma veya karmaşık menüler olmadan adını yazıp 6 karakterli oda koduyla saniyeler içinde konuşmaya başlamak için Rust ile geliştirilmiş hafif bir ses uygulamasıdır. Oda sahibi ayrıldığında oda otomatik kapanır.</p>
     </section>
 
     <section>
       <h2>Özellikler</h2>
       <ul>
-        <li>Sabit 5 kişilik oda ve otomatik 6 karakterli oda kodu.</li>
-        <li>İsteğe bağlı oda parolası.</li>
-        <li>Düşük gecikmeli ses aktarımı ve birden fazla kişi aynı anda konuştuğunda dengeli ses çıkışı.</li>
-        <li>Her katılımcı için ayrı ve kalıcı ses seviyesi ayarı, susturma ve konuşma göstergesi.</li>
-        <li>Şifreli ses aktarımı, hız sınırlama ve kötüye kullanıma karşı koruma.</li>
-        <li>Yeni sürüm yayınlandığında uygulama içi güncelleme bildirimi.</li>
-        <li>Windows ve Linux arasında karşılıklı kullanım.</li>
+        <li>Hesapsız anında kullanım, sabit 5 kişilik oda ve otomatik 6 karakterli oda kodu.</li>
+        <li>İlk ekrandan doğrudan seçilebilir ses kalitesi: <strong>Otomatik</strong> (ağ durumuna göre dinamik <code>12–64 kbps</code>), <strong>Düşük</strong> (<code>12 kbps</code>), <strong>Orta</strong> (<code>24 kbps</code>) ve <strong>Yüksek</strong> (<code>96 kbps</code> 48 kHz tam bant maksimum stüdyo kalitesi).</li>
+        <li>Uygulama alt çubuğunda hem Windows hem Ubuntu/Linux üzerinde çalışan canlı işlemci (CPU %), bellek (RAM MB) ve anlık internet kullanımı (<code>KB/s</code>) göstergesi.</li>
+        <li>İsteğe bağlı oda parolası ve masaüstünde uçtan uca anahtar türetme (E2EE).</li>
+        <li>Hafif yapay zekâ gürültü engelleme (RNNoise), yankı azaltma ve çoklu konuşmada dengeli miksaj.</li>
+        <li>Kısıtlı ağlarda (eduroam, kampüs ve kurumsal güvenlik duvarları) otomatik <code>wss://</code> (443) bağlantısı.</li>
+        <li>Açık odalarda masaüstü (Windows/Linux) ve tarayıcı (<code>/app/</code>) katılımcıları arasında çapraz ses köprüsü.</li>
+        <li>Konuşma sırasında canlı mikrofon/kulaklık değiştirme, Bas-Konuş ve <code>vox://</code> davet bağlantısı.</li>
+        <li>SHA-256 bütünlük doğrulamalı tek tıkla güncelleme ve canlı teknik tanılama (Debug) penceresi.</li>
       </ul>
+    </section>
+
+    <section id="kullanim-hesabi">
+      <h2>Tahmini İnternet ve Sistem Kullanımı</h2>
+      <p>VOX, interneti en az düzeyde tüketerek yüksek ses netliği sunmak üzere tasarlanmıştır. Ses paketleri (<code>20 ms</code> = saniyede <code>50 paket</code>) yalnızca konuşma algılandığında gönderilir; sessiz kaldığında ses akışı tamamen kesilir ve yalnızca 2 saniyede bir <code>40 bayt</code> bağlantı koruma paketi (saatte yaklaşık <code>0.2 MB</code>) iletilir.</p>
+
+      <div class="formula-box">
+        Paket Başına Ağ Başlığı (UDP/IPv4) = 24 B (VOX) + 16 B (Poly1305) + 8 B (UDP) + 20 B (IPv4) = 68 B/paket (27.2 kbps)<br>
+        Aktif Gönderim (Upload) = R_opus + 27.2 kbps &nbsp;(SFU mimarisi sayesinde odadaki kişi sayısından bağımsız, tek akış)<br>
+        Aktif İndirme (Download) = k × (R_opus + 27.2) kbps &nbsp;(k = o an aynı anda konuşan diğer kişi sayısı, 0..4)<br>
+        Saatlik Toplam Veri (MB/saat) ≈ 0.429 × D_toplam × (R_opus + 27.2) + 0.2
+      </div>
+
+      <p style="margin-bottom:10px;">Burada <code>D_toplam</code>, odadaki tüm katılımcıların konuşma sürelerinin saatlik toplam oranıdır. Doğal sohbet akışında (sırayla konuşma, kısa duraksamalar ve ara sıra üst üste konuşmalar: 2 kişide <code>D_toplam ≈ 0.75</code>, 3 kişide <code>0.90</code>, 4 kişide <code>1.05</code>, 5 kişide <code>1.20</code>) tahmini toplam (Upload + Download) internet tüketimi:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Kalite Modu</th>
+              <th>Opus Profili</th>
+              <th>Anlık Aktif Akış</th>
+              <th>2 Kişi</th>
+              <th>3 Kişi</th>
+              <th>4 Kişi</th>
+              <th>5 Kişi</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Düşük (Low)</strong></td>
+              <td>12 kbps Wideband</td>
+              <td>~39.2 kbps (~4.9 KB/s)</td>
+              <td>~13 MB/sa</td>
+              <td>~15 MB/sa</td>
+              <td>~18 MB/sa</td>
+              <td>~20 MB/sa</td>
+            </tr>
+            <tr>
+              <td><strong>Orta (Medium)</strong></td>
+              <td>24 kbps Super-wideband</td>
+              <td>~51.2 kbps (~6.4 KB/s)</td>
+              <td>~17 MB/sa</td>
+              <td>~20 MB/sa</td>
+              <td>~23 MB/sa</td>
+              <td>~27 MB/sa</td>
+            </tr>
+            <tr>
+              <td><strong>Otomatik (Auto)</strong></td>
+              <td>Dinamik 12–64 kbps (tipik 32k)</td>
+              <td>~59.2 kbps (~7.4 KB/s)</td>
+              <td>~19 MB/sa</td>
+              <td>~23 MB/sa</td>
+              <td>~27 MB/sa</td>
+              <td>~31 MB/sa</td>
+            </tr>
+            <tr>
+              <td><strong>Yüksek (High)</strong></td>
+              <td>96 kbps 48 kHz Tam Bant (Maks.)</td>
+              <td>~123.2 kbps (~15.4 KB/s)</td>
+              <td>~40 MB/sa</td>
+              <td>~48 MB/sa</td>
+              <td>~56 MB/sa</td>
+              <td>~64 MB/sa</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="dl-note" style="margin-top:6px; margin-bottom:16px;"><strong>Otomatik (Auto)</strong> mod her 500 ms'de bir gecikme (ping), gecikme dalgalanması (jitter) ve paket kaybını ölçerek zayıf bağlantıda anında <code>12 kbps</code> + yüksek FEC korumasına iner; temiz ve düşük gecikmeli bağlantıda ise <code>64 kbps</code> tam bant kalitesine çıkar.</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Sistem Kaynağı</th>
+              <th>Boşta (Ana Ekran)</th>
+              <th>Aktif 2–5 Kişilik Görüşme</th>
+              <th>Komut Satırı (<code>--cli</code>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>İşlemci (CPU)</strong></td>
+              <td>~%0.1 – %0.5</td>
+              <td>~%0.4 – %2.2</td>
+              <td>~%0.2 – %1.2</td>
+            </tr>
+            <tr>
+              <td><strong>Bellek (RAM / RSS)</strong></td>
+              <td>~25 – 55 MB</td>
+              <td>~28 – 65 MB (ses çekirdeği &lt; 4 MB)</td>
+              <td>~6 – 12 MB</td>
+            </tr>
+            <tr>
+              <td><strong>Uygulama Boyutu</strong></td>
+              <td>~4 – 8 MB tek dosya</td>
+              <td>Görüşme sırasında diske kayıt yapılmaz</td>
+              <td>~4 – 8 MB</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="dl-note"><strong>Donanım ve Sistem Notu:</strong> Gerçek işlemci yüzdesi, RAM tüketimi ve ağ ek yükü; bilgisayarın işlemci mimarisi, çekirdek sayısı, güç tasarrufu modu, ekran kartı/OpenGL sürücüsü, işletim sistemi ses altyapısı (Windows WASAPI / Ubuntu PipeWire-ALSA) ve ağ bağdaştırıcısına (Ethernet, Wi-Fi, mobil veri) göre farklılık gösterebilir. Kendi bilgisayarındaki anlık değerleri programın alt çubuğundan canlı olarak takip edebilirsin.</p>
     </section>
 
     <section>
@@ -171,8 +346,32 @@
       <div class="release">
         <div class="release-head">
           <div>
-            <span class="version">v0.7.1</span>
+            <span class="version">v0.8.0</span>
             <span class="badge">Güncel</span>
+          </div>
+          <span class="date">29 Aralık 2026</span>
+        </div>
+        <ul>
+          <li>İlk ekrana ve oda içine 4 kademeli ses kalitesi seçicisi eklendi: <strong>Auto</strong> (ağ kalitesine göre dinamik <code>12–64 kbps</code> adaptasyon), <strong>Low</strong> (<code>12 kbps</code>), <strong>Medium</strong> (<code>24 kbps</code>) ve <strong>High</strong> (<code>96 kbps</code> 48 kHz tam bant, Complexity 10 maksimum stüdyo kalitesi).</li>
+          <li>Windows ve Ubuntu/Linux üzerinde ek bağımlılık gerektirmeden anlık işlemci (CPU %), bellek (RAM MB) ve internet kullanımını (<code>KB/s</code>) gösteren canlı durum çubuğu eklendi.</li>
+          <li>Masaüstü (UDP ve WSS/443) ile tarayıcı (<code>/app/</code>) arasında çapraz ses köprüsü ve birleşik çoklu konuşmacı Opus mikseri eklendi.</li>
+          <li>TCP açık olup UDP engellenen ağlarda otomatik WSS/443 geçişi ve parolalı odalarda WSS üzerinden tam E2EE desteği eklendi.</li>
+          <li>Paket şifreleme, sunucu kilit yönetimi, ters vekil (proxy) IP algılama ve SHA-256 doğrulamalı güncelleyici sertleştirildi.</li>
+          <li>Masaüstü arayüzde kaydırılabilir düzen, oda içi canlı cihaz değiştirme, Bas-Konuş senkronizasyonu ve uygulama ikonu eklendi; tarayıcı istemcisi modern <code>AudioWorklet</code> mimarisine geçirildi.</li>
+        </ul>
+        <div class="downloads">
+          <a class="btn primary" href="https://github.com/onuraltunbas/vox/releases/download/v0.8.0/vox-client-windows-x86_64.exe">Windows İndir (.exe)</a>
+          <a class="btn" href="https://github.com/onuraltunbas/vox/releases/download/v0.8.0/vox-client-linux-x86_64">Linux İndir (x86_64)</a>
+          <a class="btn" href="https://github.com/onuraltunbas/vox/releases/download/v0.8.0/vox-client-linux-x86_64.deb">Ubuntu / Debian (.deb)</a>
+          <a class="btn" href="/app/">Tarayıcıda Aç</a>
+          <a class="btn" href="https://github.com/onuraltunbas/vox/releases/tag/v0.8.0" target="_blank" rel="noopener">Sürüm Sayfası</a>
+        </div>
+      </div>
+
+      <div class="release">
+        <div class="release-head">
+          <div>
+            <span class="version">v0.7.1</span>
           </div>
           <span class="date">20 Aralık 2026</span>
         </div>
@@ -490,16 +689,27 @@
     <section>
       <h2>Planlanan Geliştirmeler</h2>
       <ul>
-        <li>Otomatik yeniden bağlanma ve cihaz seçimi.</li>
-        <li>Ek güvenlik iyileştirmeleri.</li>
-        <li>İkinci aşamada gürültü engelleme.</li>
+        <li>macOS masaüstü derlemesi ve imzalı kurulum paketleri.</li>
+        <li>Oda içi geçici metin notu paylaşımı (kayıt tutmadan).</li>
+        <li>Tarayıcı sürümünde WebCodecs Opus sıkıştırma desteği.</li>
       </ul>
+    </section>
+
+    <section id="yasal-uyari">
+      <h2>Yasal Uyarı ve Sorumluluk Reddi</h2>
+      <div class="legal-card">
+        <p><strong>1. İletişim İçeriği ve Kullanıcı Sorumluluğu:</strong> VOX, kullanıcılar arasında yalnızca anlık ses paketlerini ileten açık kaynaklı ve tarafsız bir teknik iletişim yazılımıdır. Yazılımın geliştiricisi (Onur Altunbaş) ve katkıda bulunanlar; VOX üzerinden gerçekleştirilen hiçbir sesli görüşmenin içeriğinden, kullanıcıların beyanlarından, paylaşımlarından veya eylemlerinden hukuki, cezai, idari ya da mali olarak <strong>hiçbir şekilde sorumlu değildir</strong>. Görüşmelerdeki her türlü söz ve davranıştan ilgili kullanıcı bizzat ve münhasıran sorumludur.</p>
+        <p><strong>2. Kayıt Tutmama ve Gizlilik Mimarisi:</strong> VOX üyelik veya kimlik bilgisi talep etmez; hiçbir konuşmayı <strong>kaydetmez, depolamaz, dinlemez veya analiz etmez</strong>. Ses paketleri yalnızca anlık yönlendirme süresince geçici bellekte (<code>RAM</code>) şifreli olarak işlenir ve iletildiği anda silinir. Masaüstünde parola belirlenen odalarda şifreleme anahtarı yalnızca kullanıcı cihazlarında üretilir (E2EE) ve sunucu tarafından çözülemez.</p>
+        <p><strong>3. "Olduğu Gibi" Sunum ve Hukuka Uygun Kullanım:</strong> Yazılım, MIT ve Apache-2.0 açık kaynak lisansları kapsamında hiçbir garanti verilmeksizin <strong>"OLDUĞU GİBİ" (AS IS)</strong> sunulmaktadır. Uygulamanın yürürlükteki yasalara aykırı amaçlarla, üçüncü kişilerin haklarını ihlal edecek biçimde veya ağ altyapısını kötüye kullanacak şekilde kullanılması yasaktır. Tam metin için: <a href="https://github.com/onuraltunbas/vox/blob/main/LEGAL.md" target="_blank" rel="noopener" style="color:var(--accent);">LEGAL.md</a>.</p>
+      </div>
     </section>
 
     <footer>
       <p>
         Onur Altunbaş · MIT veya Apache-2.0 Lisansı ·
-        <a href="https://github.com/onuraltunbas/vox" target="_blank" rel="noopener">github.com/onuraltunbas/vox</a>
+        <a href="https://github.com/onuraltunbas/vox" target="_blank" rel="noopener">github.com/onuraltunbas/vox</a> ·
+        <a href="https://github.com/onuraltunbas/vox/releases" target="_blank" rel="noopener">Tüm Sürümler</a> ·
+        <a href="#yasal-uyari">Yasal Uyarı</a>
       </p>
     </footer>
   </main>
